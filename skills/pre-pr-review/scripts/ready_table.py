@@ -11,6 +11,7 @@ A PR can merge when all of these hold:
   (commit history, PR title or body): those leave the PR under Can merge with a warning to fix them first,
   since a merge-commit or rebase merge lands the commits as they are
 - none of our finding threads is unresolved
+A change request doesn't block: the Can merge row warns to dismiss it or ask for a re-review before merging.
 A human approval at the current head stands in for our review (scan_prs.py skips such PRs): with no review of
 ours at that head, the PR can merge on the other checks alone, and its row says it had human review only.
 Findings the summary still lists count as closed when the author has replied to every one; the PR's row in
@@ -128,9 +129,8 @@ def why_not_ready(p, by_head):
             return "open findings" + (": " + ", ".join(counts) if counts else "")
         if not answered and unresolved_finding_threads(n):
             return "unresolved finding threads"
-    by = changes_requested_by(n)
-    if by:
-        return "changes requested by " + ", ".join(by)
+    # A change request doesn't block: once the rest is clean it's usually stale (asked of an older head), so the
+    # Can merge row warns to dismiss it or ask for a re-review instead.
     other = unresolved_other_threads(n)
     if other:
         return "unresolved review threads: " + ", ".join(f"{k} {w}" for w, k in sorted(other.items()))
@@ -148,7 +148,7 @@ def why_not_ready(p, by_head):
 
 
 # Order of the "Not ready" groups: what the PR author can act on first.
-GROUPS = ["open findings", "unresolved finding threads", "changes requested", "unresolved review threads", "CI failed", "conflicting", "stacked on conflicting",
+GROUPS = ["open findings", "unresolved finding threads", "unresolved review threads", "CI failed", "conflicting", "stacked on conflicting",
           "base #", "base branch", "stacked", "awaiting re-review", "awaiting first review",
           "mergeability unknown", "could not check"]
 GROUP_NAMES = {"base #": "base already merged", "base branch": "base branch has no open PR"}
@@ -191,8 +191,9 @@ def main():
             ours = reviewed_at_head(p)
             # Our old summary's findings don't apply to a head only a human reviewed.
             answered = answered_findings(p["number"], latest_summary(p["number"])) if ours else 0
+            requested = changes_requested_by(p["number"]) if why is None or waits else []
             return (why, waits, decision, human_checks(p), answered, commit_items(p), q,
-                    None if q else queue_removal(p["number"]), ours)
+                    None if q else queue_removal(p["number"]), ours, requested)
         except GhError:
             return None
 
@@ -213,12 +214,14 @@ def main():
         if row is None:
             blocked.append((p, "could not check (GitHub didn't answer)"))
             continue
-        why, waits, decision, checks, answered, commits, q, removal, ours = row
+        why, waits, decision, checks, answered, commits, q, removal, ours, requested = row
         if checks:
             humans.append((p, checks))
         note = f" ({answered} answered by the author, check by hand)" if answered else ""
         if not why or waits:
             note += commit_warning(commits)
+            if requested:
+                note += f" · ⚠️ changes requested by {', '.join(requested)}: dismiss it or re-review before merging"
             if not ours:
                 note += " · 👤 human review only (approved at head; ours is older or missing)"
         if removal:
@@ -257,7 +260,7 @@ def main():
     print(f"## Can merge ({len(mergeable)})\n")
     if queue_read is None:
         print("Couldn't read the merge queue; a queued PR shows as `ready` here.\n")
-    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no changes requested, no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), not waiting on another PR.\n")
+    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), not waiting on another PR.\n")
     print("| PR | Title | Author | Approval | Auto-merge | Status |")
     print("|---|---|---|---|---|---|")
     for p, state, decision in mergeable:
