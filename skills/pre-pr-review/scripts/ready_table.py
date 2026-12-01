@@ -11,6 +11,8 @@ A PR can merge when all of these hold:
   (commit history, PR title or body): those leave the PR under Can merge with a warning to fix them first,
   since a merge-commit or rebase merge lands the commits as they are
 - none of our finding threads is unresolved
+A human approval at the current head stands in for our review (scan_prs.py skips such PRs): with no review of
+ours at that head, the PR can merge on the other checks alone, and its row says it had human review only.
 Findings the summary still lists count as closed when the author has replied to every one; the PR's row in
 Can merge or Cannot merge says how many, for a manual check. A "👤 For a human" item in our summary (an author's
 answer to one of our findings, linked) doesn't block merging; the For a human table lists every one, whatever the
@@ -33,6 +35,7 @@ WORKERS = 8  # PRs fetched at once; more risks GitHub's secondary rate limit
 detail = functools.lru_cache(maxsize=None)(pr_detail)
 summaries = functools.lru_cache(maxsize=None)(summaries)
 answered_findings = functools.lru_cache(maxsize=None)(answered_findings)
+review_decision = functools.lru_cache(maxsize=None)(review_decision)
 
 
 def queue_removal(n):
@@ -81,13 +84,17 @@ def human_checks(p):
     return [line.split("·", 1)[1].strip() for line in body.splitlines() if line.startswith("- 👤 **For a human** ·")]
 
 
+def reviewed_at_head(p):
+    """Whether our latest summary reviewed the PR's current head."""
+    shas = re.findall(r"reviewed `([0-9a-f]{7,40})", latest_summary(p["number"]))
+    return bool(shas) and p["head"]["sha"].startswith(shas[-1])
+
+
 def commit_items(p):
     """📝 Commit/PR findings our summary lists at the PR's current head (0 if it reviewed an older head)."""
-    body = latest_summary(p["number"])
-    shas = re.findall(r"reviewed `([0-9a-f]{7,40})", body)
-    if not shas or not p["head"]["sha"].startswith(shas[-1]):
+    if not reviewed_at_head(p):
         return 0
-    return status_counts(body).get(COMMIT_LABEL, 0)
+    return status_counts(latest_summary(p["number"])).get(COMMIT_LABEL, 0)
 
 
 def commit_warning(k):
@@ -99,28 +106,28 @@ def why_not_ready(p, by_head):
     merge = mergeability(detail(n))
     if merge != "MERGEABLE":
         return "conflicting" if merge == "CONFLICTING" else "mergeability unknown"
-    bodies = summaries(n)
-    body = bodies[-1] if bodies else ""
-    shas = re.findall(r"reviewed `([0-9a-f]{7,40})", body)
-    if not shas or not sha.startswith(shas[-1]):
+    body = latest_summary(n)
+    if not reviewed_at_head(p):
         blocker = stack_blocker(p, by_head)
         if blocker:
             return blocker
-        # scan_prs.py skips PRs a human approved at this head, so say so instead of implying a miss.
-        if review_decision(n, sha) == "APPROVED":
-            return "approved at head; our review is older"
-        if not shas:
-            return "awaiting first review"
-        return f"awaiting re-review: pushed since our review of `{shas[-1][:9]}`"
-    # Findings the author answered (declined, deferred) count as closed, though the summary still lists them.
-    # Commit/PR findings don't block: the Can merge row warns about them instead.
-    open_code = code_findings(body)
-    answered = open_code and answered_findings(n, body)
-    if open_code and not answered:
-        counts = [f"{k} {label}{'s' if label == 'Nit' and k > 1 else ''}" for label, k in status_counts(body).items()]
-        return "open findings" + (": " + ", ".join(counts) if counts else "")
-    if not answered and unresolved_finding_threads(n):
-        return "unresolved finding threads"
+        # scan_prs.py skips PRs a human approved at this head, so their review stands in for ours:
+        # the checks below (change requests, threads, CI, stack) still apply, our old findings don't.
+        if review_decision(n, sha) != "APPROVED":
+            shas = re.findall(r"reviewed `([0-9a-f]{7,40})", body)
+            if not shas:
+                return "awaiting first review"
+            return f"awaiting re-review: pushed since our review of `{shas[-1][:9]}`"
+    else:
+        # Findings the author answered (declined, deferred) count as closed, though the summary still lists them.
+        # Commit/PR findings don't block: the Can merge row warns about them instead.
+        open_code = code_findings(body)
+        answered = open_code and answered_findings(n, body)
+        if open_code and not answered:
+            counts = [f"{k} {label}{'s' if label == 'Nit' and k > 1 else ''}" for label, k in status_counts(body).items()]
+            return "open findings" + (": " + ", ".join(counts) if counts else "")
+        if not answered and unresolved_finding_threads(n):
+            return "unresolved finding threads"
     by = changes_requested_by(n)
     if by:
         return "changes requested by " + ", ".join(by)
@@ -143,7 +150,7 @@ def why_not_ready(p, by_head):
 # Order of the "Not ready" groups: what the PR author can act on first.
 GROUPS = ["open findings", "unresolved finding threads", "changes requested", "unresolved review threads", "CI failed", "conflicting", "stacked on conflicting",
           "base #", "base branch", "stacked", "awaiting re-review", "awaiting first review",
-          "approved at head; our review is older", "mergeability unknown", "could not check"]
+          "mergeability unknown", "could not check"]
 GROUP_NAMES = {"base #": "base already merged", "base branch": "base branch has no open PR"}
 
 
@@ -181,8 +188,11 @@ def main():
             waits = bool(why) and why.startswith("CI pending")
             decision = review_decision(p["number"], p["head"]["sha"]) if why is None or waits else ""
             q = queue.get(p["number"])
-            return (why, waits, decision, human_checks(p), answered_findings(p["number"], latest_summary(p["number"])),
-                    commit_items(p), q, None if q else queue_removal(p["number"]))
+            ours = reviewed_at_head(p)
+            # Our old summary's findings don't apply to a head only a human reviewed.
+            answered = answered_findings(p["number"], latest_summary(p["number"])) if ours else 0
+            return (why, waits, decision, human_checks(p), answered, commit_items(p), q,
+                    None if q else queue_removal(p["number"]), ours)
         except GhError:
             return None
 
@@ -203,12 +213,14 @@ def main():
         if row is None:
             blocked.append((p, "could not check (GitHub didn't answer)"))
             continue
-        why, waits, decision, checks, answered, commits, q, removal = row
+        why, waits, decision, checks, answered, commits, q, removal, ours = row
         if checks:
             humans.append((p, checks))
         note = f" ({answered} answered by the author, check by hand)" if answered else ""
         if not why or waits:
             note += commit_warning(commits)
+            if not ours:
+                note += " · 👤 human review only (approved at head; ours is older or missing)"
         if removal:
             # The queue rejected it (or someone took it out): listed only in its own table, not as mergeable.
             # The queue takes only PRs approved at their head; a push since the approval makes GitHub ask again.
@@ -245,7 +257,7 @@ def main():
     print(f"## Can merge ({len(mergeable)})\n")
     if queue_read is None:
         print("Couldn't read the merge queue; a queued PR shows as `ready` here.\n")
-    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no changes requested, no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head, not waiting on another PR.\n")
+    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no changes requested, no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), not waiting on another PR.\n")
     print("| PR | Title | Author | Approval | Auto-merge | Status |")
     print("|---|---|---|---|---|---|")
     for p, state, decision in mergeable:
