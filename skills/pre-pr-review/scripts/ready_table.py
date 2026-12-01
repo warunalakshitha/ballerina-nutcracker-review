@@ -11,7 +11,7 @@ A PR can merge when all of these hold:
   (commit history, PR title or body): those leave the PR under Can merge with a warning to fix them first,
   since a merge-commit or rebase merge lands the commits as they are
 - none of our finding threads is unresolved
-A change request doesn't block: the Can merge row warns to dismiss it or ask for a re-review before merging.
+A change request doesn't block: the Can merge row lists who requested changes.
 A human approval at the current head stands in for our review (scan_prs.py skips such PRs): with no review of
 ours at that head, the PR can merge on the other checks alone, and its row says it had human review only.
 Findings the summary still lists count as closed when the author has replied to every one; the PR's row in
@@ -130,7 +130,7 @@ def why_not_ready(p, by_head):
         if not answered and unresolved_finding_threads(n):
             return "unresolved finding threads"
     # A change request doesn't block: once the rest is clean it's usually stale (asked of an older head), so the
-    # Can merge row warns to dismiss it or ask for a re-review instead.
+    # Can merge row lists who requested changes instead.
     other = unresolved_other_threads(n)
     if other:
         return "unresolved review threads: " + ", ".join(f"{k} {w}" for w, k in sorted(other.items()))
@@ -221,7 +221,7 @@ def main():
         if not why or waits:
             note += commit_warning(commits)
             if requested:
-                note += f" · ⚠️ changes requested by {', '.join(requested)}: dismiss it or re-review before merging"
+                note += f" · changes requested by {', '.join(requested)}"
             if not ours:
                 note += " · 👤 human review only (approved at head; ours is older or missing)"
         if removal:
