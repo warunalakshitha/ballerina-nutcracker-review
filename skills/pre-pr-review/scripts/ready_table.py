@@ -7,8 +7,9 @@ A PR can merge when all of these hold:
 - GitHub reports it mergeable (no conflicts)
 - no CI check on the head failed (skipped/neutral count as passed; pending ones show as "after CI pending").
   Codecov checks (codecov/patch, codecov/project) are advisory: a failed one is noted on the row, never blocks
-- a stacked PR otherwise clean is listed too, as "blocked on stack: merge #N first", naming the PR below it;
-  one whose base PR conflicts or is gone stays under Cannot merge
+- a stacked PR otherwise clean is listed too, as "blocked on stack", naming the lowest PR below it that can't
+  merge yet (or the bottom PR to merge first when all below are clean); one whose base PR conflicts or is gone
+  stays under Cannot merge
 - our latest "PR review summary" reviewed the current head and reports 0 findings, not counting 📝 Commit/PR ones
   (commit history, PR title or body): those leave the PR under Can merge with a warning to fix them first,
   since a merge-commit or rebase merge lands the commits as they are
@@ -160,10 +161,37 @@ def why_not_ready(p, by_head):
     return None
 
 
-def stack_wait(p, by_head):
-    """Number of the PR a clean stacked PR waits on (the one below it, which must merge first), else None."""
-    q = by_head.get(p["base"]["ref"])
-    return q["number"] if p["base"]["ref"] != p["base"]["repo"]["default_branch"] and q else None
+def stack_below(p, by_head):
+    """Open PRs under a stacked PR, from the one right below it down to the one based on the default branch."""
+    chain, seen, cur = [], {p["number"]}, p
+    while cur["base"]["ref"] != p["base"]["repo"]["default_branch"]:
+        q = by_head.get(cur["base"]["ref"])
+        if q is None or q["number"] in seen:
+            break
+        seen.add(q["number"])
+        chain.append(q)
+        cur = q
+    return chain
+
+
+def stack_status(chain, fetched):
+    """Status of a clean stacked PR: the lowest PR below it that can't merge yet, or the bottom one to merge first."""
+    blocking = None
+    for q in chain:
+        if q["draft"]:
+            why = "draft"
+        elif skipped_by_label(q):
+            why = "held by label"
+        elif fetched.get(q["number"]) is None:
+            why = "could not check"
+        else:
+            r, waits = fetched[q["number"]][:2]
+            why = None if not r or waits else GROUP_NAMES.get(group_of(r), group_of(r))
+        if why:
+            blocking = (q["number"], why)
+    if blocking:
+        return f"blocked on stack: #{blocking[0]} can't merge yet ({blocking[1]})"
+    return f"blocked on stack: merge #{chain[-1]['number']} first"
 
 
 # Order of the "Not ready" groups: what the PR author can act on first.
@@ -211,7 +239,7 @@ def main():
             # Our old summary's findings don't apply to a head only a human reviewed.
             answered = answered_findings(p["number"], latest_summary(p["number"])) if ours else 0
             requested = changes_requested_by(p["number"]) if why is None or waits else []
-            below = stack_wait(p, by_head) if why is None or waits else None
+            below = stack_below(p, by_head) if why is None or waits else []
             coverage = ci_failures(p["head"]["sha"])[1] if why is None or waits else []
             return (why, waits, decision, human_checks(p), answered, commit_items(p), q,
                     None if q else queue_removal(p["number"]), ours, requested, below, coverage)
@@ -262,7 +290,7 @@ def main():
             mergeable.append((p, f"in merge queue (#{q[0]}, {q[1]})" + note, decision))
         elif below:
             # Clean, but it lands only after the PR below it in the stack merges.
-            mergeable.append((p, f"blocked on stack: merge #{below} first" + (f", after {why}" if waits else "") + note, decision))
+            mergeable.append((p, stack_status(below, fetched) + (f", after {why}" if waits else "") + note, decision))
         else:
             mergeable.append((p, (f"after {why}" if waits else "ready") + note, decision))
     # Queued PRs first, in queue order; the rest keep PR order.
@@ -288,7 +316,7 @@ def main():
     print(f"## Can merge ({len(mergeable)})\n")
     if queue_read is None:
         print("Couldn't read the merge queue; a queued PR shows as `ready` here.\n")
-    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), no failed CI check other than Codecov's (advisory: the Status column notes it). A stacked PR shows `blocked on stack: merge #N first`, naming the PR below it that must land first.\n")
+    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), no failed CI check other than Codecov's (advisory: the Status column notes it). A stacked PR shows `blocked on stack`, naming the lowest PR below it that can't merge yet and why, or `merge #N first` with the bottom PR when every PR below it is clean.\n")
     print("| PR | Title | Author | Approval | Auto-merge | Status |")
     print("|---|---|---|---|---|---|")
     for p, state, decision in mergeable:
