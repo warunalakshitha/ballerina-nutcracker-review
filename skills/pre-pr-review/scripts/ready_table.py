@@ -5,8 +5,10 @@ in queue order), Cannot merge (with why; a queued PR with open findings is flagg
 A PR can merge when all of these hold:
 - open, not a draft, no don't-merge/dnm/hold/wip label
 - GitHub reports it mergeable (no conflicts)
-- based on the default branch (a stacked PR waits for the PR below it)
-- no CI check on the head failed (skipped/neutral count as passed; pending ones show as "after CI pending")
+- no CI check on the head failed (skipped/neutral count as passed; pending ones show as "after CI pending").
+  Codecov checks (codecov/patch, codecov/project) are advisory: a failed one is noted on the row, never blocks
+- a stacked PR otherwise clean is listed too, as "blocked on stack: merge #N first", naming the PR below it;
+  one whose base PR conflicts or is gone stays under Cannot merge
 - our latest "PR review summary" reviewed the current head and reports 0 findings, not counting 📝 Commit/PR ones
   (commit history, PR title or body): those leave the PR under Can merge with a warning to fix them first,
   since a merge-commit or rebase merge lands the commits as they are
@@ -37,6 +39,18 @@ detail = functools.lru_cache(maxsize=None)(pr_detail)
 summaries = functools.lru_cache(maxsize=None)(summaries)
 answered_findings = functools.lru_cache(maxsize=None)(answered_findings)
 review_decision = functools.lru_cache(maxsize=None)(review_decision)
+ci_state = functools.lru_cache(maxsize=None)(ci_state)
+
+
+def advisory(check):
+    """Coverage checks report, they don't gate: a low or zero patch coverage leaves the PR mergeable."""
+    return check.lower().startswith("codecov")
+
+
+def ci_failures(sha):
+    """(blocking failed checks, advisory failed checks, pending count) for a commit."""
+    failed, pending = ci_state(sha)
+    return [c for c in failed if not advisory(c)], [c for c in failed if advisory(c)], pending
 
 
 def queue_removal(n):
@@ -134,22 +148,27 @@ def why_not_ready(p, by_head):
     other = unresolved_other_threads(n)
     if other:
         return "unresolved review threads: " + ", ".join(f"{k} {w}" for w, k in sorted(other.items()))
-    failed, pending = ci_state(sha)
+    failed, _, pending = ci_failures(sha)
     if failed:
         return "CI failed: " + ", ".join(failed[:3])
-    base = p["base"]["ref"]
-    if base != p["base"]["repo"]["default_branch"]:
-        # Clean, but it lands only after the PR below it in the stack merges.
-        q = by_head.get(base)
-        return stack_blocker(p, by_head) or (f"stacked: merge #{q['number']} first" if q else f"stacked on `{base}`")
+    # A clean stacked PR still can't land if the stack below it can't; stack_wait names the PR to merge first.
+    blocker = stack_blocker(p, by_head)
+    if blocker:
+        return blocker
     if pending:
         return f"CI pending ({pending})"
     return None
 
 
+def stack_wait(p, by_head):
+    """Number of the PR a clean stacked PR waits on (the one below it, which must merge first), else None."""
+    q = by_head.get(p["base"]["ref"])
+    return q["number"] if p["base"]["ref"] != p["base"]["repo"]["default_branch"] and q else None
+
+
 # Order of the "Not ready" groups: what the PR author can act on first.
 GROUPS = ["open findings", "unresolved finding threads", "unresolved review threads", "CI failed", "conflicting", "stacked on conflicting",
-          "base #", "base branch", "stacked", "awaiting re-review", "awaiting first review",
+          "base #", "base branch", "awaiting re-review", "awaiting first review",
           "mergeability unknown", "could not check"]
 GROUP_NAMES = {"base #": "base already merged", "base branch": "base branch has no open PR"}
 
@@ -192,8 +211,10 @@ def main():
             # Our old summary's findings don't apply to a head only a human reviewed.
             answered = answered_findings(p["number"], latest_summary(p["number"])) if ours else 0
             requested = changes_requested_by(p["number"]) if why is None or waits else []
+            below = stack_wait(p, by_head) if why is None or waits else None
+            coverage = ci_failures(p["head"]["sha"])[1] if why is None or waits else []
             return (why, waits, decision, human_checks(p), answered, commit_items(p), q,
-                    None if q else queue_removal(p["number"]), ours, requested)
+                    None if q else queue_removal(p["number"]), ours, requested, below, coverage)
         except GhError:
             return None
 
@@ -214,7 +235,7 @@ def main():
         if row is None:
             blocked.append((p, "could not check (GitHub didn't answer)"))
             continue
-        why, waits, decision, checks, answered, commits, q, removal, ours, requested = row
+        why, waits, decision, checks, answered, commits, q, removal, ours, requested, below, coverage = row
         if checks:
             humans.append((p, checks))
         note = f" ({answered} answered by the author, check by hand)" if answered else ""
@@ -224,6 +245,8 @@ def main():
                 note += f" · changes requested by {', '.join(requested)}"
             if not ours:
                 note += " · 👤 human review only (approved at head; ours is older or missing)"
+            if coverage:
+                note += f" · {', '.join(coverage)} failed (advisory)"
         if removal:
             # The queue rejected it (or someone took it out): listed only in its own table, not as mergeable.
             # The queue takes only PRs approved at their head; a push since the approval makes GitHub ask again.
@@ -237,6 +260,9 @@ def main():
         elif q:
             # The queue runs its own checks, so pending CI on the head doesn't matter here.
             mergeable.append((p, f"in merge queue (#{q[0]}, {q[1]})" + note, decision))
+        elif below:
+            # Clean, but it lands only after the PR below it in the stack merges.
+            mergeable.append((p, f"blocked on stack: merge #{below} first" + (f", after {why}" if waits else "") + note, decision))
         else:
             mergeable.append((p, (f"after {why}" if waits else "ready") + note, decision))
     # Queued PRs first, in queue order; the rest keep PR order.
@@ -244,6 +270,7 @@ def main():
 
     ready = sum(1 for _, s, _ in mergeable if s.startswith("ready"))
     in_queue = sum(1 for _, s, _ in mergeable if s.startswith("in merge queue"))
+    on_stack = sum(1 for _, s, _ in mergeable if s.startswith("blocked on stack"))
     print("## Summary\n")
     print("| Open PRs | Count |")
     print("|---|---|")
@@ -251,7 +278,8 @@ def main():
     print(f"| Can merge | {len(mergeable)} |")
     print(f"| ↳ in merge queue | {in_queue if queue_read is not None else '?'} |")
     print(f"| ↳ ready | {ready} |")
-    print(f"| ↳ after CI | {len(mergeable) - ready - in_queue} |")
+    print(f"| ↳ after CI | {len(mergeable) - ready - in_queue - on_stack} |")
+    print(f"| ↳ blocked on stack | {on_stack} |")
     print(f"| Cannot merge | {len(blocked)} |")
     print(f"| Removed from merge queue | {len(removed)} |")
     print(f"| For a human (answers to check) | {sum(len(h) for _, h in humans)} |")
@@ -260,7 +288,7 @@ def main():
     print(f"## Can merge ({len(mergeable)})\n")
     if queue_read is None:
         print("Couldn't read the merge queue; a queued PR shows as `ready` here.\n")
-    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), not waiting on another PR.\n")
+    print("0 findings (📝 Commit/PR items aside: the Status column warns to fix them before merging, as a merge-commit or rebase merge lands commits as they are), no unresolved review threads (ours, humans' or CodeRabbit's), no conflicts, reviewed at the current head (by us, or approved there by a human: such rows say human review only), no failed CI check other than Codecov's (advisory: the Status column notes it). A stacked PR shows `blocked on stack: merge #N first`, naming the PR below it that must land first.\n")
     print("| PR | Title | Author | Approval | Auto-merge | Status |")
     print("|---|---|---|---|---|---|")
     for p, state, decision in mergeable:
