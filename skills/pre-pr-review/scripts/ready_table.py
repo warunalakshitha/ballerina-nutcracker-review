@@ -4,7 +4,7 @@ in queue order), Cannot merge (with why; a queued PR with open findings is flagg
 
 A PR can merge when all of these hold:
 - open, not a draft, no don't-merge/dnm/hold/wip label
-- GitHub reports it mergeable (no conflicts)
+- GitHub reports it mergeable (no conflicts); a conflicting PR reviewed at its head still lists its open findings
 - no CI check on the head failed (skipped/neutral count as passed; pending ones show as "after CI pending").
   Codecov checks (codecov/patch, codecov/project) are advisory: a failed one is noted on the row, never blocks
 - a stacked PR otherwise clean is listed too, as "blocked on stack", naming the lowest PR below it that can't
@@ -117,11 +117,30 @@ def commit_warning(k):
     return f" · ⚠️ fix {k} Commit/PR item{'s' if k > 1 else ''} first (squash, reword or rebase)" if k else ""
 
 
+def findings_blocker(n, body):
+    """Why our findings at the reviewed head block the PR, or None.
+
+    Findings the author answered (declined, deferred) count as closed, though the summary still lists them.
+    Commit/PR findings don't block: the Can merge row warns about them instead."""
+    open_code = code_findings(body)
+    answered = open_code and answered_findings(n, body)
+    if open_code and not answered:
+        counts = [f"{k} {label}{'s' if label == 'Nit' and k > 1 else ''}" for label, k in status_counts(body).items()]
+        return "open findings" + (": " + ", ".join(counts) if counts else "")
+    if not answered and unresolved_finding_threads(n):
+        return "unresolved finding threads"
+    return None
+
+
 def why_not_ready(p, by_head):
     n, sha = p["number"], p["head"]["sha"]
     merge = mergeability(detail(n))
+    if merge == "CONFLICTING":
+        # A conflict mustn't hide findings the author still has to fix: list them first, then the conflict.
+        findings = reviewed_at_head(p) and findings_blocker(n, latest_summary(n))
+        return f"{findings} · also conflicting" if findings else "conflicting"
     if merge != "MERGEABLE":
-        return "conflicting" if merge == "CONFLICTING" else "mergeability unknown"
+        return "mergeability unknown"
     body = latest_summary(n)
     if not reviewed_at_head(p):
         blocker = stack_blocker(p, by_head)
@@ -135,15 +154,9 @@ def why_not_ready(p, by_head):
                 return "awaiting first review"
             return f"awaiting re-review: pushed since our review of `{shas[-1][:9]}`"
     else:
-        # Findings the author answered (declined, deferred) count as closed, though the summary still lists them.
-        # Commit/PR findings don't block: the Can merge row warns about them instead.
-        open_code = code_findings(body)
-        answered = open_code and answered_findings(n, body)
-        if open_code and not answered:
-            counts = [f"{k} {label}{'s' if label == 'Nit' and k > 1 else ''}" for label, k in status_counts(body).items()]
-            return "open findings" + (": " + ", ".join(counts) if counts else "")
-        if not answered and unresolved_finding_threads(n):
-            return "unresolved finding threads"
+        findings = findings_blocker(n, body)
+        if findings:
+            return findings
     # A change request doesn't block: once the rest is clean it's usually stale (asked of an older head), so the
     # Can merge row lists who requested changes instead.
     other = unresolved_other_threads(n)
