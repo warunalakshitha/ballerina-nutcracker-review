@@ -9,7 +9,9 @@ ranges. Each reported line is `file:line TestName` for a test whose first
 statements don't include t.Parallel(), and `file:line TestName/t.Run` for a
 subtest closure that doesn't call it. Exit status 1 when anything is reported.
 Tests that mutate process-global state (os.Setenv, os.Chdir, os.Stdout, PATH)
-must stay serial; review each hit before suggesting the fix.
+must stay serial; review each hit before suggesting the fix. A test or t.Run
+with a `// Not parallel` comment on the lines around it is already explained
+and isn't reported.
 """
 import re
 import subprocess
@@ -28,6 +30,11 @@ def changed_lines(base, path):
     return lines
 
 
+def serial(src, i, end):
+    """A `// Not parallel` comment within two lines before or three after src[i] (0-based)."""
+    return any(re.search(r"//\s*not parallel", src[x], re.I) for x in range(max(i - 2, 0), min(i + 4, end)))
+
+
 def main():
     base = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
     mb = sh("git", "merge-base", "HEAD", base).strip()
@@ -42,10 +49,11 @@ def main():
             end = tests[k + 1][0] - 1 if k + 1 < len(tests) else len(src)
             if not any(start <= c <= end for c in changed):
                 continue
-            if not any("t.Parallel()" in src[j] for j in range(start, min(start + 3, end))):
+            if not any("t.Parallel()" in src[j] for j in range(start, min(start + 3, end))) and not serial(src, start - 1, end):
                 hits.append(f"{path}:{start} {name}")
             for j in range(start, end):
-                if re.search(r"\bt\.Run\(", src[j]) and not any("t.Parallel()" in src[x] for x in range(j + 1, min(j + 4, end))):
+                if re.search(r"\bt\.Run\(", src[j]) and not any("t.Parallel()" in src[x] for x in range(j + 1, min(j + 4, end))) \
+                        and not serial(src, j, end):
                     hits.append(f"{path}:{j + 1} {name}/t.Run")
     for h in hits:
         print(h)
