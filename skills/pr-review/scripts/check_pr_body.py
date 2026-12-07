@@ -25,8 +25,9 @@ template when it changes. Reported, one line each:
               body may also point at an unchanged file on purpose
   COUNT       a line that names one test file (`test_*.py`, `*_test.py` or `*_test.go`) and one count ("16 tests",
               "13 tests:") where the file at the PR head has a different number of `def test*` / `func Test*`
-              functions (a stale count after fixes added or merged tests); parametrized cases and subtests aren't
-              counted, so read the file before raising it
+              functions (a stale count after fixes added or merged tests); a count of "new" tests is compared with
+              the functions the PR adds (head minus merge base). Parametrized cases and subtests aren't counted, so
+              read the file before raising it
 
 CodeRabbit's auto-generated release-notes block is left out of every check: the author didn't write it.
 
@@ -55,7 +56,7 @@ CODERABBIT_BLOCK = re.compile(r"<!-- This is an auto-generated comment: release 
                               r"(<!-- end of auto-generated comment: release notes by coderabbit\.ai -->|\Z)", re.S)
 # A test file path anywhere inside backticks, also inside a command (`python3 .github/scripts/test_x.py`).
 TEST_FILE = re.compile(r"[\w./-]*(?<![\w-])(?:test_[\w-]+\.py|[\w-]+_test\.(?:py|go))\b")
-TEST_COUNT = re.compile(r"\b(\d+)\s+(?:new\s+|unit\s+|regression\s+)?tests?\b", re.I)
+TEST_COUNT = re.compile(r"\b(\d+)\s+((?:new|unit|regression)\s+)*tests?\b", re.I)
 TEST_FUNC = {".py": re.compile(r"^\s*def test", re.M), ".go": re.compile(r"^func Test(?!Main\b)", re.M)}
 NO_ISSUE = re.compile(r"\bno (\w+ )?issue\b|\bwithout an issue\b|\bissue: none\b"
                       r"|\b(part of|related to|relates to|refs?|see|follow-up (to|of))\s+(#\d+|https://github\.com/\S+/issues/\d+)", re.I)
@@ -77,6 +78,14 @@ def api(path, missing_ok=False):
         if len(out) < 100:
             return items
         page += 1
+
+
+def test_funcs(repo, path, ref):
+    """The number of test functions in path at ref, or None when the file isn't there."""
+    src = api(f"repos/{repo}/contents/{path}?ref={ref}", missing_ok=True)
+    if not src or "content" not in src:
+        return None
+    return len(TEST_FUNC[path[path.rindex("."):]].findall(base64.b64decode(src["content"]).decode()))
 
 
 def sections(text):
@@ -155,19 +164,24 @@ def main():
             continue
         what = next((f"; the PR {v}" for k, v in gone.items() if hit(k)), "")
         problems.append(f"PATH        `{token}` is named in the body but the PR doesn't add or change it{what}")
+    merge_base = None
     for line in body.splitlines():
         tests = {t for code in re.findall(r"`([^`]+)`", line) for t in TEST_FILE.findall(code)}
-        counts = TEST_COUNT.findall(line)
+        counts = list(TEST_COUNT.finditer(line))
         if len(tests) != 1 or len(counts) != 1:
             continue
-        token = tests.pop()
+        token, said, new = tests.pop(), int(counts[0].group(1)), bool(re.search(r"\bnew\b", counts[0].group(0), re.I))
         path = next((f for f in files if f == token or f.endswith("/" + token)), token)
-        src = api(f"repos/{repo}/contents/{path}?ref={pr['head']['sha']}", missing_ok=True)
-        if not src or "content" not in src:
+        have = test_funcs(repo, path, pr["head"]["sha"])
+        if have is None:
             continue
-        have = len(TEST_FUNC[path[path.rindex("."):]].findall(base64.b64decode(src["content"]).decode()))
-        if have != int(counts[0]):
-            problems.append(f"COUNT       `{token}`: the body says {counts[0]} tests, the file at head has {have}")
+        if new:
+            if merge_base is None:
+                merge_base = api(f"repos/{repo}/compare/{pr['base']['sha']}...{pr['head']['sha']}")["merge_base_commit"]["sha"]
+            have -= test_funcs(repo, path, merge_base) or 0
+        if have != said:
+            where = "the PR adds" if new else "the file at head has"
+            problems.append(f"COUNT       `{token}`: the body says {counts[0].group(0)}, {where} {have}")
     ticked = [l for l in body.splitlines() if re.match(r"\s*[-*]\s*\[[xX]\]", l)]
     if ticked:
         if any("corpus test" in l.lower() for l in ticked) and not any(f.startswith(("corpus/", "ls/corpus/")) for f in files):
