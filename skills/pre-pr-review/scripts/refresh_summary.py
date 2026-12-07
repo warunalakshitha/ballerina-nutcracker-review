@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild a PR's findings.json from its posted review, for a summary-only refresh in the current layout.
 
-Usage: refresh_summary.py <PR number> [<out findings.json>]   (default: stdout)
+Usage: refresh_summary.py <PR number> [<out findings.json>] [--moved]   (default: stdout)
 
 For a PR scan_prs.py lists as REFORMAT: our summary reviewed the current head but was written in an older layout
 (no fmt=2 in its marker). No code is reviewed. The output is a findings.json with "summary_only": true, which
@@ -13,12 +13,17 @@ post_review.py turns into an in-place edit of the summary; inline comments are l
   when the thread was resolved without one), unless the thread points to an issue that tracks it. An earlier
   unlinked line about the same finding keeps its text and gains the link.
 - The marker's skill= and tools= are kept, so a later sweep still sees the code as reviewed with older skills.
-Exits 1 with a message when the PR can't be refreshed this way (no summary, moved head, a new reply, counts that
-don't add up).
+--moved: for a MOVED PR whose own diff the coordinator found unchanged (a rebase, a merge of main, a squash). The
+head may have moved: the output takes the current head_sha and a fresh reviewed_diff (sha256 of the PR's diff, as
+`gh pr diff` prints it); inline findings stay anchored as posted.
+Exits 1 with a message when the PR can't be refreshed this way (no summary, moved head without --moved, a new
+reply, counts that don't add up).
 REST only (works in Claude Code cloud sessions).
 """
+import hashlib
 import json
 import re
+import subprocess
 import sys
 
 from ghrest import ME, REPO, api, replies_since_summary, review_threads
@@ -134,10 +139,30 @@ def answered_lines(n, answered, old_human):
     return out, used
 
 
+def diff_hash(n, pr):
+    """sha256 of the PR's diff, the same bytes `gh pr diff <N>` prints (agent-instructions.md's reviewed_diff).
+    Over 300 files GitHub refuses the diff (HTTP 406): then `git diff <merge-base> <head>` in the current
+    directory, which must be a clone holding both commits."""
+    r = subprocess.run(["gh", "api", f"repos/{REPO}/pulls/{n}", "-H", "Accept: application/vnd.github.v3.diff"],
+                       capture_output=True, timeout=300)
+    if r.returncode != 0:
+        err = r.stderr.decode(errors="replace").strip()
+        mb = subprocess.run(["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]], capture_output=True, text=True)
+        if "HTTP 406" not in err or mb.returncode != 0:
+            fail(f"#{n}: can't hash the PR diff ({err[:200]}); for HTTP 406 run this inside $REPO with the PR head fetched")
+        r = subprocess.run(["git", "diff", mb.stdout.strip(), pr["head"]["sha"]], capture_output=True)
+        if r.returncode != 0:
+            fail(f"#{n}: git diff failed: {r.stderr.decode(errors='replace').strip()[:200]}")
+        print(f"refresh_summary: #{n} has over 300 files; reviewed_diff hashes `git diff <merge-base> <head>`", file=sys.stderr)
+    return hashlib.sha256(r.stdout).hexdigest()
+
+
 def main():
-    if len(sys.argv) not in (2, 3):
-        fail("usage: refresh_summary.py <PR number> [<out findings.json>]")
-    n = int(sys.argv[1])
+    args = [a for a in sys.argv[1:] if a != "--moved"]
+    moved = len(args) < len(sys.argv) - 1
+    if len(args) not in (1, 2):
+        fail("usage: refresh_summary.py <PR number> [<out findings.json>] [--moved]")
+    n = int(args[0])
     pr = api(f"repos/{REPO}/pulls/{n}")
     head = pr["head"]["sha"]
     body = latest_summary(n)
@@ -147,11 +172,13 @@ def main():
     if not marker:
         fail(f"#{n}: summary marker not recognised")
     reviewed = re.findall(r"reviewed `([0-9a-f]{7,40})", body)
-    if not reviewed or not head.startswith(reviewed[-1]):
+    if not reviewed or (not moved and not head.startswith(reviewed[-1])):
         fail(f"#{n}: head moved since the summary; it needs a re-review, not a refresh")
     if replies_since_summary(n, pr["user"]["login"]):
         fail(f"#{n}: a reply came in since the summary; the next round handles it as REPLIED")
     diff, skill, tools, _ = marker.groups()
+    if moved:
+        diff = diff_hash(n, pr)
     tail, stack_line, checked, items, fixed_later, old_human, pr_findings = parse_summary(body)
     answered = ANSWERED_RE.search(body)
     answered = answered.group(1).split(",") if answered else []
@@ -185,12 +212,12 @@ def main():
     if stack_line:
         prs = [int(x) for x in re.findall(r"#(\d+)", stack_line.split(" · ")[0])]
         tip = re.search(r"at `([0-9a-f]+)`", stack_line)
-        data["stack"] = {"prs": prs, "heads": {str(p): (head if p == n else api(f"repos/{REPO}/pulls/{p}")["head"]["sha"])
-                                               for p in prs},
-                         "tip_sha": tip.group(1) if tip else head, "fixed_later": fixed_later}
+        heads = {str(p): (head if p == n else api(f"repos/{REPO}/pulls/{p}")["head"]["sha"]) for p in prs}
+        data["stack"] = {"prs": prs, "heads": heads, "fixed_later": fixed_later,
+                         "tip_sha": heads[str(prs[-1])] if moved else tip.group(1) if tip else head}
     text = json.dumps(data, indent=1, ensure_ascii=False)
-    if len(sys.argv) == 3:
-        open(sys.argv[2], "w").write(text + "\n")
+    if len(args) == 2:
+        open(args[1], "w").write(text + "\n")
     else:
         print(text)
 
