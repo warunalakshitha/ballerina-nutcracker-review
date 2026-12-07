@@ -244,7 +244,7 @@ Not findings:
 - **Process-doc additions by maintainers.** A maintainer adding a review criterion or rule to `AGENTS.md` or `.agents/skills/**` alongside a feature is deliberate process work, not unrelated scope. Check that the text is accurate; don't ask for a separate PR (#978).
 - **Deliberately conservative restrictions.** A rejection or unsupported path that a nearby code comment explains, and whose root cause is an open tracked issue, is a known limitation, not a defect, e.g. rejecting a worker reference in a join collection because joins are lowered per frame (#1047). Raise it only if the explanation is wrong, or if the restriction is user-visible and no `doc/lang/subset<N>.md` mentions it.
 - **Spec-shaped code.** Code whose structure and variable names follow a spec algorithm or rule step by step is not a readability or simplification Nit, even if a shorter form exists (#1201). Raise it only if it deviates from the spec text.
-- **Explicit case lists.** Don't suggest replacing an explicit list of enum or sum-type cases in a `switch` with `default:`. Listing every case is deliberate, so a new value forces a decision at each switch (#1609). Don't raise a missing case in a switch over a `//sumtype:decl` type when the module's config enables `gochecksumtype` with `default-signifies-exhaustive: false` (the strict tier; once #1934 is on main, `semantics` too): the linter fails it even with a `default:` arm.
+- **Explicit case lists.** Don't suggest replacing an explicit list of enum or sum-type cases in a `switch` with `default:`. Listing every case is deliberate, so a new value forces a decision at each switch (#1609). Don't raise a missing case in a switch over a `//sumtype:decl` type when the module's config enables `gochecksumtype` with `default-signifies-exhaustive: false` (the strict tier and `semantics`): the linter fails it even with a `default:` arm. `semantics` already ignores reports that list only ast's private `bLang*Base` types, so a new `//nolint:gochecksumtype` citing them hides real missing cases: a Nit to remove it.
 
 #### Security
 
@@ -281,7 +281,7 @@ Don't spend findings on what the linters already enforce: `make lint` (including
 
 - CI's Go Lint workflow runs `test_check_lint_configs.py` and `make lint` (which includes `lint-configs`) on every PR, stacked ones included: don't rerun them. A module moved to a looser tier is a finding unless the PR explains it.
 - Once #1613 is on main, also run `make lint-func-usage`.
-- For a PR that enables a linter or adds a gate (a module moving to a stricter tier, a linter newly enabled in an existing tier, a new workspace-wide gate such as `make lint-func-usage`), merge it into current main and run each affected check there (`make lint-module/<name>` for every module in the tier, plus the gate): main's newer code may trip the new linter even though the PR head is clean (#1612, #1607, #1613).
+- For a PR that enables a linter or adds a gate (a module moving to a stricter tier, a linter newly enabled in an existing tier, a new workspace-wide gate such as `make lint-func-usage`), merge it into current main and run each affected check there (`make lint-module/<name>` for every module in the tier, plus the gate): main's newer code may trip the new linter even though the PR head is clean (#1612, #1607, #1613). If main already enables the same linter or gate, that run stays clean: compare the PR's config hunks with main's (a duplicate is a Nit) and recheck each `nolint` the PR adds against main's config.
 
 #### Consistency with surrounding code
 
