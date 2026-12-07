@@ -275,7 +275,7 @@ Don't spend findings on what the linters already enforce: `make lint` (including
 **Lint config PRs.** When a PR changes a module's tier, `.golangci*.yml` or `.golangci/*.yml`, or adds a linter directive such as `//sumtype:decl`:
 
 - A path exclusion drops only the issues reported in the excluded files. A linter that reports pairs (`dupl`) still flags the production side of a production/test pair. When a PR excludes paths (tests, generated code) from a linter, check the claim with a mutation in the real module (a scratch module may not reproduce it): copy a production block into an excluded file there and lint.
-- Run `scripts/check_golangci.py <base>`: duplicate linter entries, linters added to a tier but not to the hand-made module configs that copy it (regular files, not tier symlinks, e.g. `semantics/.golangci.yml`), and directives whose linter the module's config doesn't enable.
+- Run `scripts/check_golangci.py <base>`: duplicate linter entries, linters added to a tier but not to the hand-made module configs that copy it (regular files, not tier symlinks, e.g. `semantics/.golangci.yml`), linters such a copy enables without the `settings` block its tier gives them (#1934: gochecksumtype without `default-signifies-exhaustive: false`), and directives whose linter the module's config doesn't enable.
 
 - Once #1612 is on main, run `make lint-configs` and `python3 .github/scripts/test_check_lint_configs.py`. A module moved to a looser tier is a finding unless the PR explains it.
 - Once #1613 is on main, also run `make lint-func-usage`.

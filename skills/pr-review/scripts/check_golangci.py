@@ -10,6 +10,9 @@ Modules use `<module>/.golangci.yml`, usually a symlink to a tier in `.golangci/
   DUPLICATE  <config>: <linter>          a linter listed twice in an `enable`/`disable` list the PR changes
   NOT COPIED <module config>: <linters>   linters the PR adds to a tier that a hand-made copy of that tier lacks
                                           (the copy has every other linter of the tier, so it was meant to follow it)
+  UNSET      <module config>: <linters>   linters a hand-made copy of a tier enables without the `settings` block the
+                                          tier gives them, so they run with golangci-lint's defaults (checked when
+                                          the PR changes the copy or the tier)
   NOT ON     <file>:<line>: <directive>   a directive the PR adds whose linter the module's config doesn't enable,
                                           so it is never checked (`//sumtype:decl` needs gochecksumtype)
 
@@ -52,6 +55,30 @@ def lists(text):
     return out
 
 
+def settings(text):
+    """Names of the linters configured under the top-level `linters: settings:` block."""
+    out, in_linters, in_settings, settings_indent, child = set(), False, False, 0, None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            in_linters, in_settings = line.startswith("linters:"), False
+            continue
+        if not in_linters:
+            continue
+        if re.match(r"\s*settings:\s*$", line):
+            in_settings, settings_indent, child = True, indent, None
+            continue
+        if in_settings and indent <= settings_indent:
+            in_settings = False
+        if in_settings and (child is None or indent <= child):
+            child = indent
+            out.add(line.strip().split(":", 1)[0].strip("'\""))
+    return out
+
+
 def show(rev, path):
     return subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
 
@@ -80,6 +107,18 @@ def main():
             missing = sorted(added - have)
             if missing and before <= have:
                 found.append(f"NOT COPIED {copy}: {', '.join(missing)} (added to {tier})")
+
+    tiers = [p for p in git("ls-files", ".golangci/*.yml", ".golangci/*.yaml").split() if os.path.isfile(p)]
+    for copy in copies:
+        text = open(copy).read()
+        have, configured = set(lists(text)["enable"]), settings(text)
+        for tier in tiers:
+            tier_text = open(tier).read()
+            if copy not in configs and tier not in configs or not set(lists(tier_text)["enable"]) <= have:
+                continue
+            missing = sorted((settings(tier_text) & have) - configured)
+            if missing:
+                found.append(f"UNSET      {copy}: {', '.join(missing)} (configured in {tier})")
 
     for p in (p for p in changed if p.endswith(".go") and os.path.isfile(p)):
         new = git("diff", "-U0", f"{base}...HEAD", "--", p)
