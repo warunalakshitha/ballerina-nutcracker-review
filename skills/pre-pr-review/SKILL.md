@@ -453,10 +453,11 @@ decision is the reviewer's:
   commented-out cases) — each needs an issue link; report ones without.
 - Unrelated changes and public API changes not mentioned in `INTENT.md`.
 - Performance: if the change touches `runtime/`, `values/`, `semtypes/` or the
-  interpreter loop, run the corpus benchmarks against `origin/main`
-  (`corpus/bench`, same runner as the CI benchmark workflow) and report any
-  case where the difference exceeds one standard deviation, with the run-to-run
-  variance stated.
+  interpreter loop, run `compiler-tools/benchmark` locally on `corpus/bench`
+  against `origin/main` (fixed-count report; there is no PR benchmark check,
+  and the nightly-performance workflow reports regressions only after merge)
+  and report any case where the difference exceeds one standard deviation,
+  with the run-to-run variance stated.
 
 ### 8. jBallerina parity
 
