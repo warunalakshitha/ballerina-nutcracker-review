@@ -21,14 +21,16 @@
 Usage: check_released_subset.py [base-ref [head-ref]]
   base-ref defaults to origin/main and head-ref to HEAD; the change is base-ref...head-ref (from the merge-base).
 
-A subset is released when it exists at the latest release tag (v<N>.<N>.<N>) reachable from base-ref: every
-corpus/bal/subset<N>/ or doc/lang/subset<N>.md there is a released language subset, and every corpus/lib/subset<N>/
-or doc/library/subset<N>.md a released library subset. The open subsets are the next numbers up. Nothing needs
-updating at release time: tagging the release closes its subsets.
+A subset is released when it exists at the latest release tag (v<N>.<N>.0; prereleases and patch releases don't
+count) reachable from base-ref: every corpus/bal/subset<N>/ or doc/lang/subset<N>.md there is a released language
+subset, and every corpus/lib/subset<N>/ or doc/library/subset<N>.md a released library subset. The open subsets
+are the next numbers up. Nothing needs updating at release time: tagging the release closes its subsets.
 
 Reported, each as an error:
 
-  NEW       <file>                 a .bal test added to (or renamed into) a released corpus/bal or corpus/lib subset
+  NEW       <file>                 a .bal test added to a released corpus/bal or corpus/lib subset, or a .txtar
+                                   recovery fixture added to a released corpus/recovery subset; a rename counts
+                                   unless only its kind suffix changes (x-fv.bal -> x-v.bal)
   APPENDED  <file>: +<n> case(s)   an existing released test that gains `// @output`, `// @error` or `// @panic`
                                    markers on new code, i.e. new cases (a line that only gains or changes its
                                    marker is re-marked, not new)
@@ -43,7 +45,7 @@ import subprocess
 import sys
 
 MARKER = re.compile(r"//\s*@(output|error|panic)\b")
-TAG = "v[0-9]*.[0-9]*.[0-9]*"
+TAG = re.compile(r"v\d+\.\d+\.0")
 
 
 def git(*args):
@@ -90,9 +92,8 @@ def main():
     # has an older base, and checking against that release would let its tests into a subset released since.
     tag_ref = "origin/main" if subprocess.run(["git", "rev-parse", "-q", "--verify", "origin/main"],
                                               capture_output=True).returncode == 0 else base_ref
-    try:
-        tag = git("describe", "--tags", "--abbrev=0", "--match", TAG, tag_ref).strip()
-    except subprocess.CalledProcessError:
+    tag = next((t for t in git("tag", "--merged", tag_ref, "--sort=-v:refname").split() if TAG.fullmatch(t)), None)
+    if not tag:
         print(f"check_released_subset: no release tag reachable from {tag_ref} (fetch tags first)", file=sys.stderr)
         return 2
     lang = highest(tag, r"corpus/bal/subset(\d+)", r"doc/lang/subset(\d+)\.md")
@@ -101,7 +102,8 @@ def main():
           f"open: corpus/bal/subset{lang + 1}/, corpus/lib/subset{lib + 1}/, "
           f"doc/lang/subset{lang + 1}.md, doc/library/subset{lib + 1}.md")
 
-    tests = {r"corpus/bal/subset(\d+)/.+\.bal": lang, r"corpus/lib/subset(\d+)/.+\.bal": lib}
+    tests = {r"corpus/bal/subset(\d+)/.+\.bal": lang, r"corpus/lib/subset(\d+)/.+\.bal": lib,
+             r"corpus/recovery/(?:ast/)?subset(\d+)/.+\.txtar": lang}
     docs = {r"doc/lang/subset(\d+)\.md": lang, r"doc/library/subset(\d+)\.md": lib}
 
     def released(path, kinds):
@@ -117,23 +119,31 @@ def main():
             print(f"::error file={path}::{why}")
 
     base = git("merge-base", base_ref, head_ref).strip()
-    changes = git("diff", "--name-status", "-M", "--diff-filter=AMR", f"{base}...{head_ref}", "--", "corpus", "doc")
-    def stem(path):
-        return re.sub(r"-f?[vep]\.bal$", "", path)
+    fields = git("diff", "--name-status", "-z", "-M", "--diff-filter=ADMR", f"{base}...{head_ref}", "--", "corpus",
+                 "doc").split("\0")
+    changes = []
+    while len(fields) > 1:
+        status = fields.pop(0)
+        changes.append([status] + [fields.pop(0) for _ in range(2 if status.startswith("R") else 1)])
 
-    deleted = {stem(p) for p in git("diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}...{head_ref}",
-                                    "--", "corpus").split() if p.endswith(".bal")}
-    for line in changes.splitlines():
-        parts = line.split("\t")
+    def stem(path):
+        return re.sub(r"-f?[vep]\.(bal|txtar)$", "", path)
+
+    # Only a file the PR deletes outright can be re-marked as an added one; a file git pairs as renamed went elsewhere.
+    deleted = {stem(parts[1]) for parts in changes if parts[0] == "D"}
+    for parts in changes:
         status, path = parts[0], parts[-1]
+        if status == "D":
+            continue
         if released(path, docs):
             report("DOC", path, f"{path} documents a subset released in {tag}; document the change in the open subset's doc")
         elif released(path, tests):
             # Re-marking a released test (17-e.bal -> 17-v.bal, x-fv.bal -> x-v.bal) isn't a new test. Git pairs most
-            # of these as renames; the deleted stem catches one edited too much to pair.
+            # of these as renames; the deleted stem catches one edited too much to pair. Any other rename is a new test,
+            # even from a released subset: git also pairs an unrelated fixture the PR deletes with a new one.
             if status == "A" and stem(path) in deleted:
                 continue
-            if status == "A" or (status.startswith("R") and not released(parts[1], tests)):
+            if status == "A" or (status.startswith("R") and stem(parts[1]) != stem(path)):
                 report("NEW", path, f"This test is in a subset released in {tag}; move it to the open subset")
                 continue
             n = new_cases(git("diff", "-U0", "-M", f"{base}...{head_ref}", "--", *parts[1:]))
