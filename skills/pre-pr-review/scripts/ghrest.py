@@ -327,11 +327,13 @@ def unresolved_finding_threads(n):
 
 
 def unresolved_other_threads(n):
-    """{"human": k, "CodeRabbit": m}: unresolved review threads someone else started (other bots are ignored)."""
+    """{"human": k, "CodeRabbit": m}: unresolved review threads that aren't our findings (other bots are ignored).
+    A plain comment of ours (no finding marker) is a human thread too: unresolved_finding_threads skips it."""
     counts = {}
     for c in _unresolved_firsts(n):
         login, kind = c["user"]["login"], c["user"].get("type")
-        who = "CodeRabbit" if login in CODERABBIT else "human" if kind == "User" and login != ME else None
+        ours = login == ME and "pre-pr-review:finding" in c["body"]
+        who = "CodeRabbit" if login in CODERABBIT else "human" if kind == "User" and not ours else None
         if who:
             counts[who] = counts.get(who, 0) + 1
     return counts
