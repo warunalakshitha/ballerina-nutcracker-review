@@ -219,6 +219,7 @@ Review for:
 
   Report categories 1–3 as one Nit, "can be a corpus test", with the program you ran and the mutant's output.
   For "can't run to completion" (huge sleeps, waits, long loops), test what the guard prevents instead of the full run: `_ = start f(...)`, then a short `runtime:sleep` in `main`, then check a flag. The program exits when `main` returns, even with strands still sleeping (#664: `sleep(1e300)` returning immediately was caught this way).
+- **Regression fixtures fail at base.** For a bug fix, run each new regression fixture (a `-bug` corpus file, a `corpus/project` or `corpus/recovery` case) on the base compiler. One whose output already matches its markers or golden there doesn't test the fix: a Nit naming the fixture and its base output, asking for a variant that hits the bug at base.
 - **Production defaults are tested.** For every tunable the PR adds with a non-zero default (debounce, timeouts, worker or queue limits, cache bounds), at least one test must run with the default. Tests that all override it (`WithDebounce(0)`) leave the shipped path untested: a Nit naming the default and the override every test uses.
 - **Unnecessary / large comments** (see below)
 
