@@ -11,7 +11,7 @@ template when it changes. Reported, one line each:
   EMPTY       a required section (Purpose, Approach) with nothing but the template's hint in it
   PLACEHOLDER the `Fixes #<Issue Number>` line left as is
   NO-ISSUE    no closing keyword (Fixes/Closes/Resolves #N), no non-closing link (Part of/Related to/Refs #N) and no
-              line saying why there's no issue
+              line saying why there's no issue ("no issue", "No Nutcracker issue tracks this", "without an issue")
   CHECKBOX    a ticked checklist item the diff doesn't match: corpus tests ticked but no corpus or ls/corpus file added or
               changed; the subset doc ticked but no doc/lang/subset<N>.md or doc/library/subset<N>.md change
   CLOSED      a closing keyword (Fixes/Closes/Resolves, with or without a colon) names an issue of this repo that
@@ -52,7 +52,7 @@ CODERABBIT_BLOCK = re.compile(r"<!-- This is an auto-generated comment: release 
 TEST_FILE = re.compile(r"[\w./-]*(?<![\w-])(?:test_[\w-]+\.py|[\w-]+_test\.(?:py|go))\b")
 TEST_COUNT = re.compile(r"\b(\d+)\s+(?:new\s+|unit\s+|regression\s+)?tests?\b", re.I)
 TEST_FUNC = {".py": re.compile(r"^\s*def test", re.M), ".go": re.compile(r"^func Test(?!Main\b)", re.M)}
-NO_ISSUE = re.compile(r"\bno (related |linked |tracking )?issue\b|\bwithout an issue\b|\bissue: none\b"
+NO_ISSUE = re.compile(r"\bno (\w+ )?issue\b|\bwithout an issue\b|\bissue: none\b"
                       r"|\b(part of|related to|relates to|refs?|see|follow-up (to|of))\s+(#\d+|https://github\.com/\S+/issues/\d+)", re.I)
 
 
