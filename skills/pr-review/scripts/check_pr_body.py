@@ -28,6 +28,10 @@ template when it changes. Reported, one line each:
               functions (a stale count after fixes added or merged tests); a count of "new" tests is compared with
               the functions the PR adds (head minus merge base). Parametrized cases and subtests aren't counted, so
               read the file before raising it
+  CASES       a clause (a line split at `;` and `. `) that names one `.bal` fixture and one count of its cases
+              ("covers 31 cases", "72 checked output lines") where the fixture at the PR head has a different number
+              of `// @output` markers (a stale count after cases were added); fixtures without `@output` markers and
+              counts qualified as "new" are skipped
 
 CodeRabbit's auto-generated release-notes block is left out of every check: the author didn't write it.
 
@@ -57,6 +61,9 @@ CODERABBIT_BLOCK = re.compile(r"<!-- This is an auto-generated comment: release 
 # A test file path anywhere inside backticks, also inside a command (`python3 .github/scripts/test_x.py`).
 TEST_FILE = re.compile(r"[\w./-]*(?<![\w-])(?:test_[\w-]+\.py|[\w-]+_test\.(?:py|go))\b")
 TEST_COUNT = re.compile(r"\b(\d+)\s+((?:new|unit|regression)\s+)*tests?\b", re.I)
+BAL_FIXTURE = re.compile(r"`([\w./-]+\.bal)`")
+CASE_COUNT = re.compile(r"\b(\d+)\s+(?:cases|(?:checked\s+)?@?output\s+lines)\b", re.I)
+OUTPUT_MARKER = re.compile(r"//\s*@output\b")
 TEST_FUNC = {".py": re.compile(r"^\s*def test", re.M), ".go": re.compile(r"^func Test(?!Main\b)", re.M)}
 NO_ISSUE = re.compile(r"\bno (\w+ )?issue\b|\bwithout an issue\b|\bissue: none\b"
                       r"|\b(part of|related to|relates to|refs?|see|follow-up (to|of))\s+(#\d+|https://github\.com/\S+/issues/\d+)", re.I)
@@ -182,6 +189,18 @@ def main():
         if have != said:
             where = "the PR adds" if new else "the file at head has"
             problems.append(f"COUNT       `{token}`: the body says {counts[0].group(0)}, {where} {have}")
+    for clause in re.split(r";|\.\s", body):
+        fixtures, counts = set(BAL_FIXTURE.findall(clause)), CASE_COUNT.findall(clause)
+        if len(fixtures) != 1 or len(counts) != 1:
+            continue
+        token = fixtures.pop()
+        path = next((f for f in files if f == token or f.endswith("/" + token)), token)
+        src = api(f"repos/{repo}/contents/{path}?ref={pr['head']['sha']}", missing_ok=True)
+        if not src or "content" not in src:
+            continue
+        have = len(OUTPUT_MARKER.findall(base64.b64decode(src["content"]).decode()))
+        if have and have != int(counts[0]):
+            problems.append(f"CASES       `{token}`: the body says {counts[0]} cases, the fixture at head has {have} `@output` markers")
     ticked = [l for l in body.splitlines() if re.match(r"\s*[-*]\s*\[[xX]\]", l)]
     if ticked:
         if any("corpus test" in l.lower() for l in ticked) and not any(f.startswith(("corpus/", "ls/corpus/")) for f in files):
