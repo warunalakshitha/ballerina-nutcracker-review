@@ -9,7 +9,8 @@ corpus/project with every other `.bal` in those trees at HEAD (language and
 standard-library tests are checked against both). Each program is normalized
 before comparing: the license header, comments (including @output/@error
 markers), string-literal contents and whitespace are dropped, so two tests
-that differ only in comments or printed text still match.
+that differ only in comments or printed text still match. Template contents
+(xml`...`, string`...`) are kept: they are the program under test.
 
   EXACT  same normalized program
   NEAR   token 5-gram overlap >= threshold (Jaccard), or the new test is
@@ -46,11 +47,7 @@ def tokens(text):
     text = re.sub(r"//[^\n]*", " ", text)
     out = []
     for tok in TOKEN_RE.findall(text):
-        if tok.startswith('"'):
-            tok = '"S"'
-        elif tok.startswith("`"):
-            tok = "`T`"
-        out.append(tok)
+        out.append('"S"' if tok.startswith('"') else tok)
     return out
 
 

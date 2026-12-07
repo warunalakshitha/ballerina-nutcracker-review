@@ -397,7 +397,7 @@ It compares the first lines of each added file with the `license_header` in `.gi
 python3 "$TOOLS/skills/pr-review/scripts/check_duplicate_tests.py" <base>   # ~1 s
 ```
 
-It compares each new `.bal` under `corpus/bal`, `corpus/lib` and `corpus/project` with every existing one (and with the other new ones), ignoring the license header, comments, `@output`/`@error` markers and string contents.
+It compares each new `.bal` under `corpus/bal`, `corpus/lib` and `corpus/project` with every existing one (and with the other new ones), ignoring the license header, comments, `@output`/`@error` markers and string-literal contents (template contents count).
 
 - `EXACT` — the same program already exists: a nit to delete the new copy.
 - `NEAR` — printed with the differing tokens. Report it only when the difference tests nothing new (renamed variables, other literals). A one-keyword variant that exercises a distinct case (e.g. `final` vs plain module variable) is intentional.
