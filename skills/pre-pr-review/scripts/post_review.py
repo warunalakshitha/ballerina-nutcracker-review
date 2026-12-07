@@ -371,11 +371,16 @@ def checked_by(base, me, key):
 def merge_human(data, old_summary, base, me):
     """Carry earlier For-a-human lines forward until the reviewer 👍s their answer; return the checked ones.
     A new line replaces an earlier one with the same answer link. Lines without an answer link (written before
-    this rule) are only what findings.json lists."""
+    this rule) are only what findings.json lists. A line whose answer link is in `human_retired` (the author has
+    since named an issue that tracks the finding) is dropped, whether carried or listed."""
     lines = [h.strip() for h in data.get("human", []) if h.strip()]
     keys = {answer_key(h) for h in lines if answer_key(h)}
+    retired = {answer_key(u) for u in data.get("human_retired", []) if answer_key(u)}
     prior = HUMAN_LINE_RE.findall(old_summary["body"]) if old_summary else []
     lines += [h.strip() for h in prior if answer_key(h) and answer_key(h) not in keys]
+    for h in [h for h in lines if answer_key(h) in retired]:
+        print(f"retired (human_retired): {h[:100]}")
+    lines = [h for h in lines if answer_key(h) not in retired]
     checked = [h for h in lines if answer_key(h) and checked_by(base, me, answer_key(h))]
     data["human"] = [h for h in lines if h not in checked]
     return checked
@@ -383,7 +388,9 @@ def merge_human(data, old_summary, base, me):
 
 def human_warnings(data):
     return [f"for-a-human line has no link to the author's answer, so it can't be checked off with 👍: {h[:60]}…"
-            for h in data.get("human", []) if h.strip() and not answer_key(h)]
+            for h in data.get("human", []) if h.strip() and not answer_key(h)] + \
+        [f"human_retired entry is not an answer link (…/pull/<N>#discussion_r<id> or #issuecomment-<id>): {u[:60]}"
+         for u in data.get("human_retired", []) if not answer_key(u)]
 
 
 def graphql_available():
