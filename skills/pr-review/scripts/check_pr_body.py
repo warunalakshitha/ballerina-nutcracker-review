@@ -32,6 +32,10 @@ template when it changes. Reported, one line each:
               ("covers 31 cases", "72 checked output lines") where the fixture at the PR head has a different number
               of `// @output` markers (a stale count after cases were added); fixtures without `@output` markers and
               counts qualified as "new" are skipped
+  LINK        a link to a blob, tree or commit of this repo (or the PR's head fork) pinned to a commit SHA that is
+              neither one of the PR's commits nor on the default branch (a pre-rebase or dropped commit), or a
+              blob/tree link whose path is missing at the PR head (a file the PR moved), unless the link is pinned
+              to a commit on the default branch or its line says the path was replaced, removed or is pre-existing
 
 CodeRabbit's auto-generated release-notes block is left out of every check: the author didn't write it.
 
@@ -43,6 +47,7 @@ import json
 import re
 import subprocess
 import sys
+import urllib.parse
 
 REQUIRED = ("Purpose", "Approach")
 CLOSING = re.compile(r"\b(fix(e[sd])?|close[sd]?|resolve[sd]?):?\s+(#\d+|https://github\.com/\S+/issues/\d+)", re.I)
@@ -64,6 +69,7 @@ TEST_COUNT = re.compile(r"\b(\d+)\s+((?:new|unit|regression)\s+)*tests?\b", re.I
 BAL_FIXTURE = re.compile(r"`([\w./-]+\.bal)`")
 CASE_COUNT = re.compile(r"\b(\d+)\s+(?:cases|(?:checked\s+)?@?output\s+lines)\b", re.I)
 OUTPUT_MARKER = re.compile(r"//\s*@output\b")
+REPO_LINK = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(blob|tree|commit)/([^\s)\]>\"'#?]+)")
 TEST_FUNC = {".py": re.compile(r"^\s*def test", re.M), ".go": re.compile(r"^func Test(?!Main\b)", re.M)}
 NO_ISSUE = re.compile(r"\bno (\w+ )?issue\b|\bwithout an issue\b|\bissue: none\b"
                       r"|\b(part of|related to|relates to|refs?|see|follow-up (to|of))\s+(#\d+|https://github\.com/\S+/issues/\d+)", re.I)
@@ -93,6 +99,45 @@ def test_funcs(repo, path, ref):
     if not src or "content" not in src:
         return None
     return len(TEST_FUNC[path[path.rindex("."):]].findall(base64.b64decode(src["content"]).decode()))
+
+
+def stale_links(repo, n, pr, body, unchanged):
+    """LINK problems: links pinned to a commit outside the PR and main, or to a path missing at the PR head."""
+    repos = {repo.lower()} | ({pr["head"]["repo"]["full_name"].lower()} if pr["head"].get("repo") else set())
+    main, head_ref = pr["base"]["repo"]["default_branch"], pr["head"]["ref"]
+    commits, on_main, pins, missing, problems = None, {}, {}, {}, []
+    for line in body.splitlines():
+        for owner_repo, kind, rest in REPO_LINK.findall(line):
+            if owner_repo.lower() not in repos:
+                continue
+            path = None
+            if re.fullmatch(r"[0-9a-f]{7,40}(/.*)?", rest):
+                sha, _, path = rest.partition("/")
+                if commits is None:
+                    commits = [c["sha"] for c in api(f"repos/{repo}/pulls/{n}/commits")]
+                if not any(c.startswith(sha) for c in commits):
+                    if sha not in on_main:
+                        cmp = api(f"repos/{repo}/compare/{sha}...{main}", missing_ok=True)
+                        on_main[sha] = bool(cmp) and cmp.get("status") in ("ahead", "identical")
+                    if on_main[sha]:
+                        continue
+                    pins.setdefault(sha, []).append(rest)
+            else:
+                ref = next((r for r in (main, head_ref) if rest == r or rest.startswith(r + "/")), None)
+                if ref is None:
+                    continue
+                path = rest[len(ref) + 1:]
+            path = urllib.parse.unquote(path or "").rstrip("/")
+            if kind == "commit" or not path or path in missing or path in unchanged or NOT_CHANGED.search(line):
+                continue
+            if api(f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={pr['head']['sha']}", missing_ok=True) is None:
+                missing[path] = True
+    for sha, links in pins.items():
+        problems.append(f"LINK        {len(links)} link(s) pin {sha[:9]}, which is neither a commit of this PR nor on {main} "
+                        "(a pre-rebase or dropped commit)")
+    for path in missing:
+        problems.append(f"LINK        a link points at `{path}`, which doesn't exist at the PR head")
+    return problems
 
 
 def sections(text):
@@ -201,6 +246,7 @@ def main():
         have = len(OUTPUT_MARKER.findall(base64.b64decode(src["content"]).decode()))
         if have and have != int(counts[0]):
             problems.append(f"CASES       `{token}`: the body says {counts[0]} cases, the fixture at head has {have} `@output` markers")
+    problems += stale_links(repo, n, pr, body, unchanged)
     ticked = [l for l in body.splitlines() if re.match(r"\s*[-*]\s*\[[xX]\]", l)]
     if ticked:
         if any("corpus test" in l.lower() for l in ticked) and not any(f.startswith(("corpus/", "ls/corpus/")) for f in files):
