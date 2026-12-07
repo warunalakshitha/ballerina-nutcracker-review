@@ -18,8 +18,11 @@ template when it changes. Reported, one line each:
               is already closed, so the PR fixes nothing it claims to
   PATH        a backticked path in the body that the PR doesn't add or change (a stale description after a
               commit was dropped, or a file the PR renamed away), or a corpus fixture stem without its extension
-              (`foo-v`, `foo-e`, `foo-p`, `foo-fv`, ...) that no file the PR adds or changes is named after; read
-              each hit, since a body may also point at an unchanged file on purpose
+              (`foo-v`, `foo-e`, `foo-p`, `foo-fv`, ...) that no file the PR adds or changes is named after; a
+              path without its extension matches the corpus files of every stage (`subset8/08-match/guard-v` for
+              corpus/cfg/subset8/08-match/guard-v.txt). A path named only on lines that say it was replaced, deleted,
+              removed or renamed, or is pre-existing, unchanged or out of scope, is skipped. Read each hit, since a
+              body may also point at an unchanged file on purpose
   COUNT       a line that names one test file (`test_*.py`, `*_test.py` or `*_test.go`) and one count ("16 tests",
               "13 tests:") where the file at the PR head has a different number of `def test*` / `func Test*`
               functions (a stale count after fixes added or merged tests); parametrized cases and subtests aren't
@@ -46,6 +49,8 @@ FILE_EXT = re.compile(r"\.(go|bal|md|txt|txtar|toml|ya?ml|py|sh|json|mod)$")
 SUBSET_DOC_ITEM = re.compile(r"doc/(lang|library)/subset|subset<n>\.md|subset doc", re.I)
 # A corpus fixture named by its stem, e.g. `start-action-cast-v` for corpus/bal/.../start-action-cast-v.bal.
 FIXTURE_STEM = re.compile(r"^[a-z0-9][a-z0-9_-]*-f?[vep]$")
+# A body line saying the path it names is meant to be absent from the diff.
+NOT_CHANGED = re.compile(r"\b(replac|delet|remov|renam)(e[sd]?|ing)\b|\bout of scope\b|\bpre-?existing\b|\bunchanged\b", re.I)
 CODERABBIT_BLOCK = re.compile(r"<!-- This is an auto-generated comment: release notes by coderabbit\.ai -->.*?"
                               r"(<!-- end of auto-generated comment: release notes by coderabbit\.ai -->|\Z)", re.S)
 # A test file path anywhere inside backticks, also inside a command (`python3 .github/scripts/test_x.py`).
@@ -122,7 +127,11 @@ def main():
     gone = {f["filename"]: "deletes it" for f in pr_files if f["status"] == "removed"}
     gone.update({f["previous_filename"]: f"renames it to {f['filename']}" for f in pr_files if f.get("previous_filename")})
     top = {e["name"] for e in api(f"repos/{repo}/contents?ref={pr['head']['sha']}") if e["type"] == "dir"}
+    unchanged = ({t for line in body.splitlines() if NOT_CHANGED.search(line) for t in PATH_TOKEN.findall(line)}
+                 - {t for line in body.splitlines() if not NOT_CHANGED.search(line) for t in PATH_TOKEN.findall(line)})
     for token in dict.fromkeys(PATH_TOKEN.findall(body)):
+        if token in unchanged:
+            continue
         if FIXTURE_STEM.match(token):
             stem = lambda f: f.rsplit("/", 1)[-1].split(".", 1)[0]
             if any(stem(f) == token for f in files):
@@ -140,7 +149,8 @@ def main():
             hit = lambda f: prefix in f
         else:
             path = token.rstrip("/")
-            hit = lambda f: f == path or f.endswith("/" + path) or f.startswith(path + "/") or f"/{path}/" in f
+            hit = lambda f: (f == path or f.endswith("/" + path) or f.startswith(path + "/") or f"/{path}/" in f
+                             or f.startswith("corpus/") and re.sub(r"\.[^./]*$", "", f).endswith("/" + path))
         if any(hit(f) for f in files):
             continue
         what = next((f"; the PR {v}" for k, v in gone.items() if hit(k)), "")
