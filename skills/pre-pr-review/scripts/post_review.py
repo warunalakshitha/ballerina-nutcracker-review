@@ -340,16 +340,25 @@ def anchor_warnings(placed, pr_files):
 
 
 def body_warnings(data, repo, num, placed):
-    """check_pr_body.py reports problems but no PR-level finding is about the body: the Nit was dropped."""
+    """check_pr_body.py reports problems but no PR-level finding is about the body: the Nit was dropped.
+    A PATH hit whose path is in `pr_body_ok` (read, and named on purpose) doesn't count; an entry matching no
+    current PATH hit is stale."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "pr-review", "scripts", "check_pr_body.py")
     r = subprocess.run([sys.executable, script, str(num), repo], capture_output=True, text=True, timeout=300)
-    if r.returncode != 1 or not r.stdout.strip():
+    if r.returncode not in (0, 1):
         return []
+    hits = [" ".join(l.split()) for l in r.stdout.splitlines() if l.strip()] if r.returncode == 1 else []
+    ok = set(data.get("pr_body_ok", []))
+    path_of = lambda l: (re.match(r"PATH `([^`]+)`", l) or [None, None])[1]
+    warn = [f"pr_body_ok: `{p}` matches no PATH line check_pr_body.py reports; drop it" for p in sorted(ok - {path_of(l) for l in hits})]
+    lines = "; ".join(l for l in hits if path_of(l) not in ok)
+    if not lines:
+        return warn
     if any(where == "pr" and re.search(r"\bbody\b|description", f"{f['title']} {f['body']}", re.I) for f, where in placed):
-        return []
-    lines = "; ".join(" ".join(l.split()) for l in r.stdout.splitlines() if l.strip())
-    return [f"check_pr_body.py reports {lines}, but no PR-level finding covers the PR body; add the PR-body Commit/PR finding "
-            "(SKILL.md step 3.6), unless the author already answered it"]
+        return warn
+    return warn + [f"check_pr_body.py reports {lines}, but no PR-level finding covers the PR body; add the PR-body Commit/PR "
+                   "finding (SKILL.md step 3.6), unless the author already answered it, or list a PATH hit you read and "
+                   "found intentional in `pr_body_ok`"]
 
 
 def answer_key(line):
