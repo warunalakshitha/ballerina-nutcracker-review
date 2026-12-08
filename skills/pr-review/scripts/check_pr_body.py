@@ -21,7 +21,8 @@ template when it changes. Reported, one line each:
               (`foo-v`, `foo-e`, `foo-p`, `foo-fv`, ...) that no file the PR adds or changes is named after; a
               path without its extension matches the corpus files of every stage (`subset8/08-match/guard-v` for
               corpus/cfg/subset8/08-match/guard-v.txt). A path named only on lines that say it was replaced, deleted,
-              removed or renamed, or is pre-existing, unchanged or out of scope, is skipped. Read each hit, since a
+              removed or renamed, or is pre-existing, unchanged or out of scope, is skipped, and so is a bare
+              numeric fragment of a fixture-name range (`5-e` in `cycle1-e` … `5-e`). Read each hit, since a
               body may also point at an unchanged file on purpose
   COUNT       a line that names one test file (`test_*.py`, `*_test.py` or `*_test.go`) and one count ("16 tests",
               "13 tests:") where the file at the PR head has a different number of `def test*` / `func Test*`
@@ -38,6 +39,10 @@ template when it changes. Reported, one line each:
               to a commit on the default branch or its line says the path was replaced, removed or is pre-existing
 
 CodeRabbit's auto-generated release-notes block is left out of every check: the author didn't write it.
+
+GitHub lists at most 3000 files of a PR. Past that, the PR's files come from `git diff` between its merge base and
+head when the current directory is a clone holding both commits; otherwise PATH and CHECKBOX are skipped with a
+note on stderr.
 
 Report everything as one PR-level Nit listing the problems, not one finding each. Exit status 1 when anything is
 reported, 0 when the body matches the template.
@@ -59,6 +64,8 @@ FILE_EXT = re.compile(r"\.(go|bal|md|txt|txtar|toml|ya?ml|py|sh|json|mod)$")
 SUBSET_DOC_ITEM = re.compile(r"doc/(lang|library)/subset|subset<n>\.md|subset doc", re.I)
 # A corpus fixture named by its stem, e.g. `start-action-cast-v` for corpus/bal/.../start-action-cast-v.bal.
 FIXTURE_STEM = re.compile(r"^[a-z0-9][a-z0-9_-]*-f?[vep]$")
+# Only the numeric suffix and kind of a fixture name, e.g. `5-e` ending a range `cycle1-e` … `5-e`: not a path.
+STEM_FRAGMENT = re.compile(r"^\d+-f?[vep]$")
 # A body line saying the path it names is meant to be absent from the diff.
 NOT_CHANGED = re.compile(r"\b(replac|delet|remov|renam)(e[sd]?|ing)\b|\bout of scope\b|\bpre-?existing\b|\bunchanged\b", re.I)
 CODERABBIT_BLOCK = re.compile(r"<!-- This is an auto-generated comment: release notes by coderabbit\.ai -->.*?"
@@ -140,6 +147,25 @@ def stale_links(repo, n, pr, body, unchanged):
     return problems
 
 
+def local_diff(pr):
+    """(changed, removed) file lists from `git diff` between the PR's merge base and head, when the current
+    directory is a clone holding both commits; None otherwise."""
+    git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True)
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    if any(git("rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}").returncode for sha in (base, head)):
+        return None
+    mb = git("merge-base", base, head)
+    if mb.returncode:
+        return None
+    r = git("diff", "--name-status", "--no-renames", "-z", mb.stdout.strip(), head)
+    if r.returncode:
+        return None
+    parts = r.stdout.split("\0")
+    changed = [f for st, f in zip(parts[::2], parts[1::2]) if st != "D"]
+    removed = [f for st, f in zip(parts[::2], parts[1::2]) if st == "D"]
+    return changed, removed
+
+
 def sections(text):
     """{heading: body} for `## heading` blocks, with HTML comments removed."""
     text = re.sub(r"<!--.*?-->", "", text or "", flags=re.S)
@@ -187,13 +213,23 @@ def main():
     files = [f["filename"] for f in pr_files if f["status"] != "removed"]
     gone = {f["filename"]: "deletes it" for f in pr_files if f["status"] == "removed"}
     gone.update({f["previous_filename"]: f"renames it to {f['filename']}" for f in pr_files if f.get("previous_filename")})
+    complete = len(pr_files) >= pr["changed_files"]
+    if not complete:
+        local = local_diff(pr)
+        if local:
+            files, gone, complete = local[0], {f: "deletes it" for f in local[1]}, True
+        else:
+            print(f"note: PATH and CHECKBOX checks skipped: GitHub lists {len(pr_files)} of the PR's {pr['changed_files']} "
+                  "changed files; rerun inside a clone holding the PR's base and head commits", file=sys.stderr)
     top = {e["name"] for e in api(f"repos/{repo}/contents?ref={pr['head']['sha']}") if e["type"] == "dir"}
     unchanged = ({t for line in body.splitlines() if NOT_CHANGED.search(line) for t in PATH_TOKEN.findall(line)}
                  - {t for line in body.splitlines() if not NOT_CHANGED.search(line) for t in PATH_TOKEN.findall(line)})
-    for token in dict.fromkeys(PATH_TOKEN.findall(body)):
+    for token in dict.fromkeys(PATH_TOKEN.findall(body)) if complete else ():
         if token in unchanged:
             continue
         if FIXTURE_STEM.match(token):
+            if STEM_FRAGMENT.match(token):
+                continue
             stem = lambda f: f.rsplit("/", 1)[-1].split(".", 1)[0]
             if any(stem(f) == token for f in files):
                 continue
@@ -248,7 +284,7 @@ def main():
             problems.append(f"CASES       `{token}`: the body says {counts[0]} cases, the fixture at head has {have} `@output` markers")
     problems += stale_links(repo, n, pr, body, unchanged)
     ticked = [l for l in body.splitlines() if re.match(r"\s*[-*]\s*\[[xX]\]", l)]
-    if ticked:
+    if ticked and complete:
         if any("corpus test" in l.lower() for l in ticked) and not any(f.startswith(("corpus/", "ls/corpus/")) for f in files):
             problems.append("CHECKBOX    corpus tests ticked, but the PR adds or changes no file under corpus/ or ls/corpus/")
         if any(SUBSET_DOC_ITEM.search(l) for l in ticked) and not any(re.match(r"doc/(lang|library)/subset\d+\.md$", f) for f in files):
