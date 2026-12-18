@@ -15,6 +15,7 @@ post_review.py turns into an in-place edit of the summary; inline comments are l
   doubts the answer); an agreed answer is settled by the thread's ✅ reply. A kept line is linked to the author's
   last reply (or our comment when the thread was resolved without one), unless the thread points to an issue that
   tracks it. An earlier unlinked line about the same finding keeps its text and gains the link.
+- 🔗 Tracked lines (findings the author deferred to an issue) are kept as they are.
 - The marker's skill= and tools= are kept, so a later sweep still sees the code as reviewed with older skills.
 --moved: for a MOVED PR whose own diff the coordinator found unchanged (a rebase, a merge of main, a squash). The
 head may have moved: the output takes the current head_sha and a fresh reviewed_diff (sha256 of the PR's diff, as
@@ -54,14 +55,15 @@ def latest_summary(n):
 
 
 def parse_summary(body):
-    """(status tail, stack, checked, items, fixed_later, human lines, PR-level findings) from the summary text."""
+    """(status tail, stack, checked, items, fixed_later, human lines, tracked lines, PR-level findings) from the
+    summary text."""
     lines = body.splitlines()
     status = next((l for l in lines if "reviewed `" in l), "")
     tail = status.split("`.", 1)[1].strip() if "`." in status else ""
     stack = next((l for l in lines if l.startswith("Stack: ")), "")
     checked = next((l for l in lines if l.startswith("Checked: ")), "")
     checked = [c.replace("✔", "").strip() for c in checked[len("Checked: "):].split(" · ")] if checked else []
-    items, fixed_later, human, findings = [], [], [], []
+    items, fixed_later, human, tracked, findings = [], [], [], [], []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -70,6 +72,8 @@ def parse_summary(body):
             continue
         if line.startswith("- 👤 **For a human** · "):
             human.append(line[len("- 👤 **For a human** · "):].strip())
+        elif line.startswith("- 🔗 **Tracked** · "):
+            tracked.append(line[len("- 🔗 **Tracked** · "):].strip())
         elif m := re.match(r"- ✅ Fixed later in the stack by #(\d+): (.*)$", line):
             fixed_later.append({"pr": int(m.group(1)), "text": m.group(2)})
         elif m := PR_ITEM_RE.match(line):
@@ -94,7 +98,7 @@ def parse_summary(body):
             findings.append(f)
         else:
             items.append(line[2:])
-    return tail, stack, checked, items, fixed_later, human, findings
+    return tail, stack, checked, items, fixed_later, human, tracked, findings
 
 
 def human_text(c):
@@ -183,7 +187,7 @@ def main():
     diff, skill, tools, _ = marker.groups()
     if moved:
         diff = diff_hash(n, pr)
-    tail, stack_line, checked, items, fixed_later, old_human, pr_findings = parse_summary(body)
+    tail, stack_line, checked, items, fixed_later, old_human, tracked, pr_findings = parse_summary(body)
     answered = ANSWERED_RE.search(body)
     answered = answered.group(1).split(",") if answered else []
 
@@ -218,6 +222,7 @@ def main():
 
     data = {"repo": REPO, "pr": n, "head_sha": head, "reviewed_diff": diff, "skill_version": skill,
             "skill_commit": tools or "none", "summary_only": True, "answered": answered, "human": human,
+            "tracked": tracked,
             "summary": {"line": tail, "checked": checked, "items": items}, "findings": pr_findings + kept}
     if stack_line:
         prs = [int(x) for x in re.findall(r"#(\d+)", stack_line.split(" · ")[0])]

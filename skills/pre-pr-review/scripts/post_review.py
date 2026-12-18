@@ -47,6 +47,10 @@ OPEN_MARKER = "<!-- pre-pr-review:open ids={} -->"  # inline findings the summar
 ANSWERED_RE = re.compile(r"<!-- pre-pr-review:answered ids=(\S+) -->")
 LEGACY_SUMMARY_PREFIX = "# Review report — #"
 HUMAN_LINE_RE = re.compile(r"^- 👤 \*\*For a human\*\* · (.*)$", re.M)
+# A finding the author deferred to an issue: the summary names the issue instead of a reply on the PR.
+TRACKED_PREFIX = "🔗 **Tracked** · "
+TRACKED_LINE_RE = re.compile(r"^- 🔗 \*\*Tracked\*\* · (.*)$", re.M)
+ISSUE_REF_RE = re.compile(r"(?:/issues/|#)(\d+)\b")
 # A For-a-human line the reviewer doubts; an agreed answer is settled by the "✅ No longer reported" reply.
 DOUBT_RE = re.compile(r"; doubt: ")
 # A human line links the author's answer (a thread reply, a PR comment, or our finding comment when the author
@@ -233,6 +237,7 @@ def render_summary(data, placed, fixed, withdrawn=0, coderabbit=(0, 0), answered
         lines.append(f"CodeRabbit: {rabbit_unresolved} of {rabbit_total} threads unresolved{done}.")
     items = list(data["summary"].get("items", []))
     items += [f"👤 **For a human** · {h}" for h in human]
+    items += [TRACKED_PREFIX + t for t in data.get("tracked", [])]
     items += [f"✅ Fixed later in the stack by #{f['pr']}: {f['text']}" for f in (stack or {}).get("fixed_later", [])]
     for f, where in placed:
         if where == "pr":
@@ -405,6 +410,26 @@ def merge_human(data, old_summary, base, me):
     return checked
 
 
+def issue_key(line):
+    """The issue a Tracked line names: its last issue number (an issue URL or #N)."""
+    refs = ISSUE_REF_RE.findall(line)
+    return refs[-1] if refs else None
+
+
+def merge_tracked(data, old_summary):
+    """Tracked lines stay on the summary for the PR's life: carry earlier ones forward, one line per issue,
+    a new line replacing an earlier one for the same issue."""
+    lines = [t.strip() for t in data.get("tracked", []) if t.strip()]
+    keys = {issue_key(t) for t in lines}
+    prior = TRACKED_LINE_RE.findall(old_summary["body"]) if old_summary else []
+    data["tracked"] = list(dict.fromkeys(lines + [t.strip() for t in prior if issue_key(t) not in keys]))
+
+
+def tracked_warnings(data):
+    return [f"tracked line names no issue (#<N> or an issue URL): {t[:60]}"
+            for t in data.get("tracked", []) if t.strip() and not issue_key(t)]
+
+
 def human_warnings(data):
     return [f"for-a-human line has no link to the author's answer, so it can't be checked off with 👍: {h[:60]}…"
             for h in data.get("human", []) if h.strip() and not answer_key(h)] + \
@@ -538,6 +563,7 @@ def main():
     prior_answered = ANSWERED_RE.search(old_summary["body"]) if old_summary else None
     data["answered"] = sorted(set(data.get("answered", [])) | set(prior_answered.group(1).split(",") if prior_answered else []))
     checked_human = merge_human(data, old_summary, base, me)
+    merge_tracked(data, old_summary)
     gone = [fid for fid in dict.fromkeys([*existing, *summary_ids]) if fid not in all_ids]
     withdrawn_ids = {fid for fid in gone if fid in existing and existing[fid]["id"] in withdrawn_roots}
     # Findings the author answered (declined, deferred to an issue, or resolved without a change) aren't "fixed".
@@ -547,7 +573,7 @@ def main():
 
     warnings = (brevity_warnings(data) + overlap_warnings(plan["new_line"] + plan["new_file"], others, threads)
                 + sha_warnings(data, base, num, list(dict.fromkeys([pr["base"]["ref"], pr["base"]["repo"]["default_branch"]]))) + anchor_warnings(placed, pr_files) + body_warnings(data, repo, num, placed)
-                + human_warnings(data))
+                + human_warnings(data) + tracked_warnings(data))
     write_preview(out, data, placed, bodies, plan, summary, old_summary, warnings, head, fixed_by)
     print(f"Preview: {out}")
     for h in checked_human:
