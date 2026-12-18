@@ -5,10 +5,12 @@ repository_dispatch events.
 
   round_state.py unchanged <scan file> <saved scan file>
                                   exit 0 if the scan matches the saved one (nothing to do), 1 if it changed
-                                  (a missing or empty saved scan, or an ERR line, counts as changed)
+                                  (a missing or empty saved scan, or an ERR line, counts as changed; an empty scan
+                                  matches a saved `EMPTY`)
   round_state.py saved-scan <end scan> <start scan>
                                   print the lines to save: end-scan lines that were also in the start scan, so a
-                                  PR pushed during the round looks new to the next run
+                                  PR pushed during the round looks new to the next run; `EMPTY` when the end
+                                  scan is empty, so an idle repo doesn't start a round every hour
   round_state.py send <STARTED> <file> <name>
                                   hand a GitHub write to the post-outbox Action (repository_dispatch). Check the
                                   lock is still ours on the board right before calling this.
@@ -27,13 +29,15 @@ import time
 
 TOOLS = os.environ.get("TOOLS") or os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 
+EMPTY = "EMPTY"  # saved instead of an empty scan, which means "a review didn't post"
+
 
 def _lines(path):
     return sorted(l.strip() for l in open(path) if l.strip()) if path and os.path.exists(path) else []
 
 
 def unchanged(scan_file, saved_file):
-    new, old = _lines(scan_file), _lines(saved_file)
+    new, old = _lines(scan_file) or [EMPTY], _lines(saved_file)
     if not old or any(" ERR" in l for l in new) or new != old:
         print("changed")
         return 1
@@ -42,8 +46,10 @@ def unchanged(scan_file, saved_file):
 
 
 def saved_scan(end_file, start_file):
-    start = set(_lines(start_file))
-    for l in _lines(end_file):
+    start, end = set(_lines(start_file)), _lines(end_file)
+    if not end:
+        print(EMPTY)
+    for l in end:
         if l in start:
             print(l)
     return 0
