@@ -47,6 +47,8 @@ OPEN_MARKER = "<!-- pre-pr-review:open ids={} -->"  # inline findings the summar
 ANSWERED_RE = re.compile(r"<!-- pre-pr-review:answered ids=(\S+) -->")
 LEGACY_SUMMARY_PREFIX = "# Review report — #"
 HUMAN_LINE_RE = re.compile(r"^- 👤 \*\*For a human\*\* · (.*)$", re.M)
+# A For-a-human line the reviewer doubts; an agreed answer is settled by the "✅ No longer reported" reply.
+DOUBT_RE = re.compile(r"; doubt: ")
 # A human line links the author's answer (a thread reply, a PR comment, or our finding comment when the author
 # resolved it without replying); the reviewer reacts 👍 to that comment once checked.
 ANSWER_URL_RE = re.compile(r"https://github\.com/[^\s)]+/pull/\d+#(discussion_r|issuecomment-)(\d+)")
@@ -385,7 +387,8 @@ def merge_human(data, old_summary, base, me):
     """Carry earlier For-a-human lines forward until the reviewer 👍s their answer; return the checked ones.
     A new line replaces an earlier one with the same answer link. Lines without an answer link (written before
     this rule) are only what findings.json lists. A line whose answer link is in `human_retired` (the author has
-    since named an issue that tracks the finding) is dropped, whether carried or listed."""
+    since named an issue that tracks the finding) is dropped, whether carried or listed. So is a line without a
+    `; doubt: ` clause: the reviewer agreed with that answer, and the thread's ✅ reply settles it."""
     lines = [h.strip() for h in data.get("human", []) if h.strip()]
     keys = {answer_key(h) for h in lines if answer_key(h)}
     retired = {answer_key(u) for u in data.get("human_retired", []) if answer_key(u)}
@@ -394,6 +397,9 @@ def merge_human(data, old_summary, base, me):
     for h in [h for h in lines if answer_key(h) in retired]:
         print(f"retired (human_retired): {h[:100]}")
     lines = [h for h in lines if answer_key(h) not in retired]
+    for h in [h for h in lines if not DOUBT_RE.search(h)]:
+        print(f"dropped (agreed answer, settled by the ✅ reply): {h[:100]}")
+    lines = [h for h in lines if DOUBT_RE.search(h)]
     checked = [h for h in lines if answer_key(h) and checked_by(base, me, answer_key(h))]
     data["human"] = [h for h in lines if h not in checked]
     return checked

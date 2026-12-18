@@ -11,9 +11,10 @@ post_review.py turns into an in-place edit of the summary; inline comments are l
   older summaries go by thread state. An id the summary lists as answered is never counted.
 - PR-level findings come from the summary. A PR-level Nit with no file is a commit, PR title or PR body item
   (agent-instructions.md), so it becomes a 📝 Commit/PR finding; other PR-level findings keep their severity.
-- Every answered finding with a thread gets a linked For-a-human line (the author's last reply, or our comment
-  when the thread was resolved without one), unless the thread points to an issue that tracks it. An earlier
-  unlinked line about the same finding keeps its text and gains the link.
+- An answered finding keeps its For-a-human line only while the line carries a `; doubt: ` clause (the reviewer
+  doubts the answer); an agreed answer is settled by the thread's ✅ reply. A kept line is linked to the author's
+  last reply (or our comment when the thread was resolved without one), unless the thread points to an issue that
+  tracks it. An earlier unlinked line about the same finding keeps its text and gains the link.
 - The marker's skill= and tools= are kept, so a later sweep still sees the code as reviewed with older skills.
 --moved: for a MOVED PR whose own diff the coordinator found unchanged (a rebase, a merge of main, a squash). The
 head may have moved: the output takes the current head_sha and a fresh reviewed_diff (sha256 of the PR's diff, as
@@ -213,6 +214,7 @@ def main():
     human, used = answered_lines(n, answered, old_human)
     # Earlier lines not about an answered thread: linked ones carry over; unlinked ones stay for the reviewer.
     human += [h for h in old_human if h not in used and h not in human]
+    human = [h for h in human if "; doubt: " in h]  # an agreed answer is settled by the thread's ✅ reply
 
     data = {"repo": REPO, "pr": n, "head_sha": head, "reviewed_diff": diff, "skill_version": skill,
             "skill_commit": tools or "none", "summary_only": True, "answered": answered, "human": human,
