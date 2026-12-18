@@ -6,7 +6,9 @@ Usage: refresh_summary.py <PR number> [<out findings.json>] [--moved]   (default
 For a PR scan_prs.py lists as REFORMAT: our summary reviewed the current head but was written in an older layout
 (no fmt=2 in its marker). No code is reviewed. The output is a findings.json with "summary_only": true, which
 post_review.py turns into an in-place edit of the summary; inline comments are left exactly as they are.
-- Inline findings whose thread is still open are listed as `keep_posted` (counted, not touched).
+- Inline findings whose thread is still open are listed as `keep_posted` (counted, not touched). The summary's
+  hidden open-ids marker decides when it has one, so a thread the author resolved stays open if we still report it;
+  older summaries go by thread state. An id the summary lists as answered is never counted.
 - PR-level findings come from the summary. A PR-level Nit with no file is a commit, PR title or PR body item
   (agent-instructions.md), so it becomes a 📝 Commit/PR finding; other PR-level findings keep their severity.
 - Every answered finding with a thread gets a linked For-a-human line (the author's last reply, or our comment
@@ -31,6 +33,7 @@ from ghrest import ME, REPO, api, replies_since_summary, review_threads
 FINDING_RE = re.compile(r"<!-- pre-pr-review:finding id=(\S+) -->")
 MARKER_RE = re.compile(r"<!-- pre-pr-review:summary pr=\d+ diff=(\w+) skill=(\w+)(?: tools=(\w+))?(?: fmt=(\d+))?(?: text=\w+)? -->")
 ANSWERED_RE = re.compile(r"<!-- pre-pr-review:answered ids=(\S+) -->")
+OPEN_RE = re.compile(r"<!-- pre-pr-review:open ids=(\S+) -->")
 BADGE = {"🔴": "important", "🟡": "verify", "🔵": "nit", "📝": "commit"}
 PR_ITEM_RE = re.compile(r"^- (🔴|🟡|🔵|📝) \*\*[\w/]+\*\* · (.*?)\.(?: \*\*Fix:\*\* (.*?))?(?: · `([^`]+):(\d+)`)? "
                         r"<!-- pre-pr-review:finding id=(\S+) -->$")
@@ -185,10 +188,15 @@ def main():
 
     # Inline findings still open: our finding threads that aren't resolved.
     open_roots = {cid for cid, resolved in review_threads(n) if not resolved}
+    comments = api(f"repos/{REPO}/pulls/{n}/comments?per_page=100", paginate=True)
+    open_ids = OPEN_RE.search(body)
+    open_ids = open_ids.group(1).split(",") if open_ids else None
     kept = []
-    for c in api(f"repos/{REPO}/pulls/{n}/comments?per_page=100", paginate=True):
+    for c in comments:
         m = FINDING_RE.search(c["body"])
-        if c.get("in_reply_to_id") or c["user"]["login"] != ME or not m or c["id"] not in open_roots:
+        if c.get("in_reply_to_id") or c["user"]["login"] != ME or not m or m.group(1) in answered:
+            continue
+        if (m.group(1) not in open_ids) if open_ids is not None else (c["id"] not in open_roots):
             continue
         h = INLINE_HEAD_RE.search(c["body"])
         if not h:

@@ -43,6 +43,7 @@ SUMMARY_MARKER = "<!-- pre-pr-review:summary pr={} diff={} skill={} -->"
 SUMMARY_FORMAT = 2
 FINDING_ID_RE = re.compile(r"<!-- pre-pr-review:finding id=(\S+) -->")
 ANSWERED_MARKER = "<!-- pre-pr-review:answered ids={} -->"
+OPEN_MARKER = "<!-- pre-pr-review:open ids={} -->"  # inline findings the summary counts; refresh_summary.py reads it
 ANSWERED_RE = re.compile(r"<!-- pre-pr-review:answered ids=(\S+) -->")
 LEGACY_SUMMARY_PREFIX = "# Review report — #"
 HUMAN_LINE_RE = re.compile(r"^- 👤 \*\*For a human\*\* · (.*)$", re.M)
@@ -213,6 +214,9 @@ def render_summary(data, placed, fixed, withdrawn=0, coderabbit=(0, 0), answered
         marker = marker.replace(" -->", f" text={data['pr_text_hash']} -->")
     if data.get("answered"):
         marker += "\n" + ANSWERED_MARKER.format(",".join(data["answered"]))
+    inline = [f["id"] for f, where in placed if where in ("line", "file", "kept")]
+    if inline:
+        marker += "\n" + OPEN_MARKER.format(",".join(inline))
     lines = [marker,
              f"## 🤖 PR review summary · #{data['pr']}", status]
     stack = data.get("stack")
