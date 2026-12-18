@@ -4,10 +4,11 @@
 Usage: $TOOLS/skills/pr-review/scripts/check_pr_body.py <PR number> [owner/repo]
   owner/repo defaults to ballerina-nutcracker/ballerina. REST only (works in cloud sessions).
 
-The template is read from `.github/pull_request_template.md` on the PR's base branch, so this follows the
-template when it changes. Reported, one line each:
+The template is read from `.github/pull_request_template.md` at the PR's head, so this follows the template when it
+changes, also for a PR stacked on the one that changes it. Reported, one line each:
 
-  MISSING     a `## ` section of the template that the body doesn't have (e.g. a Goals/Design layout instead)
+  MISSING     a `## ` section of the template that the body doesn't have (e.g. a Goals/Design layout instead); skipped
+              when the template tells authors to remove sections that don't apply
   EMPTY       a required section (Purpose, Approach) with nothing but the template's hint in it
   PLACEHOLDER the `Fixes #<Issue Number>` line left as is
   NO-ISSUE    no closing keyword (Fixes/Closes/Resolves #N), no non-closing link (Part of/Related to/Refs #N) and no
@@ -185,13 +186,16 @@ def main():
     n, repo = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "ballerina-nutcracker/ballerina"
     pr = api(f"repos/{repo}/pulls/{n}")
     body = CODERABBIT_BLOCK.sub("", pr.get("body") or "")
-    tpl = api(f"repos/{repo}/contents/.github/pull_request_template.md?ref={pr['base']['repo']['default_branch']}")
+    tpl = api(f"repos/{repo}/contents/.github/pull_request_template.md?ref={pr['head']['sha']}")
     template = base64.b64decode(tpl["content"]).decode()
     want, got = sections(template), sections(body)
     got_lower = {h.lower(): b for h, b in got.items()}
     problems = []
+    optional = re.search(r"remove sections that do(?:n't| not) apply", template, re.I)
     for heading, tbody in want.items():
         if heading.lower() not in got_lower:
+            if optional:
+                continue
             problems.append(f"MISSING     section '## {heading}'")
         elif heading in REQUIRED:
             hint = next((l.strip() for l in tbody.splitlines() if l.strip().startswith(">")), None)
