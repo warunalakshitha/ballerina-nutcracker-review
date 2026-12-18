@@ -37,7 +37,8 @@ GENERATOR_SUFFIXES = (".py", ".sh", ".tmpl", ".tpl", ".gotmpl")
 
 
 def sh(*cmd):
-    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    # An added binary file isn't UTF-8; replacement characters never match header text.
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=True).stdout
 
 
 def hook_header(base):
