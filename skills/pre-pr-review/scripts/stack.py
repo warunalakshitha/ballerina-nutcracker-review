@@ -12,7 +12,8 @@ until the default branch, and up through open PRs whose base is the current head
 branch. Each PR's head is fetched to refs/pr-stack/<n>. A PR's own range is
 <head of the PR below>..<its head>; the bottom PR's range starts at its merge-base
 with the default branch. A warning is printed when a PR is not based on the
-current head of the PR below it (the stack needs a rebase).
+current head of the PR below it (the stack needs a rebase). Such a PR above <pr>, and every PR on top of it, is left
+out of the stack, so the tip always contains <pr>'s head.
 """
 import argparse
 import json
@@ -94,12 +95,18 @@ def build_stack(prs, number, default_branch, tip):
     return stack, notes
 
 
-def ranges(stack, remote, default_branch):
+def ranges(stack, remote, default_branch, number):
     git("fetch", "-q", remote, default_branch,
         *[f"+pull/{p['number']}/head:refs/pr-stack/{p['number']}" for p in stack], check=False)
     result, notes = [], []
+    reviewed = next(p["headRefOid"] for p in stack if p["number"] == number)
+    above = False
     for i, p in enumerate(stack):
         head = p["headRefOid"]
+        if above and run("git", "merge-base", "--is-ancestor", reviewed, head, check=False).returncode != 0:
+            notes.append(f"#{p['number']} doesn't contain the current head of #{number}: the stack is cut below it")
+            break
+        above = above or p["number"] == number
         if i == 0:
             start = git("merge-base", f"{remote}/{default_branch}", head)
         else:
@@ -147,7 +154,7 @@ def main():
 
     remote = remote_for(opts.repo)
     stack, notes = build_stack(open_prs(opts.repo), opts.pr, opts.default_branch, opts.tip)
-    rngs, range_notes = ranges(stack, remote, opts.default_branch)
+    rngs, range_notes = ranges(stack, remote, opts.default_branch, opts.pr)
     notes += range_notes
 
     if opts.cmd == "attribute":
