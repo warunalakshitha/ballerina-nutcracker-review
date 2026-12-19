@@ -117,12 +117,17 @@ def changes_requested_by(n):
     return sorted(u for u, s in latest.items() if s == "CHANGES_REQUESTED")
 
 
-def summaries(n):
-    """Bodies of our "PR review summary" comments, least recently updated first, so [-1] is the one
+def summary_comments(n):
+    """Our "PR review summary" comments, least recently updated first, so [-1] is the one
     post_review.py edits (it updates the most recently updated summary)."""
     ours = [c for c in api(f"repos/{REPO}/issues/{n}/comments?per_page=100", paginate=True)
             if c["user"]["login"] == ME and "PR review summary" in c["body"]]
-    return [c["body"] for c in sorted(ours, key=lambda c: c["updated_at"])]
+    return sorted(ours, key=lambda c: c["updated_at"])
+
+
+def summaries(n):
+    """Bodies of summary_comments(n), in the same order."""
+    return [c["body"] for c in summary_comments(n)]
 
 
 def _human(c):
@@ -339,8 +344,8 @@ def unresolved_other_threads(n):
     return counts
 
 
-def ci_state(sha):
-    """(failed check names, pending count) for a commit, from check runs and legacy statuses."""
+def _latest_runs(sha):
+    """All check runs on a commit, and the latest run of each check."""
     runs = []
     page = 1
     while True:
@@ -356,8 +361,14 @@ def ci_state(sha):
         key = ((c.get("app") or {}).get("id"), c["name"])
         if key not in latest or c["id"] > latest[key]["id"]:
             latest[key] = c
+    return runs, list(latest.values())
+
+
+def ci_state(sha):
+    """(failed check names, pending count) for a commit, from check runs and legacy statuses."""
+    runs, latest = _latest_runs(sha)
     failed, pending = [], 0
-    for c in latest.values():
+    for c in latest:
         if c["status"] != "completed":
             pending += 1
         elif c["conclusion"] not in ("success", "skipped", "neutral"):
@@ -371,3 +382,14 @@ def ci_state(sha):
         elif s["state"] != "success":
             failed.append(s["context"])
     return failed, pending
+
+
+def failed_after(sha, since):
+    """Names of checks on a commit that finished with a failure after the ISO time `since`: the latest run of each
+    check, and each legacy status context's current state."""
+    _, latest = _latest_runs(sha)
+    failed = [c["name"] for c in latest if c["status"] == "completed"
+              and c["conclusion"] not in ("success", "skipped", "neutral") and (c.get("completed_at") or "") > since]
+    statuses = (api(f"repos/{REPO}/commits/{sha}/status?per_page=100") or {}).get("statuses", [])
+    failed += [s["context"] for s in statuses if s["state"] in ("failure", "error") and s["updated_at"] > since]
+    return failed

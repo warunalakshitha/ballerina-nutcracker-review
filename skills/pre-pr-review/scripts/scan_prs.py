@@ -1,9 +1,11 @@
 """List open PRs needing review: NEW (no summary of ours yet), MOVED (head differs from the
 commit our last summary reviewed), REPLIED (head unchanged, but a human replied on one of our finding threads, or
-the PR author commented on the PR, after our last summary) or CHECKED (head unchanged, and we reacted 👍 to the
+the PR author commented on the PR, after our last summary), CIFAIL (head unchanged, but a check at it finished with a
+failure after our last summary was written, e.g. CI still pending when we reviewed; listed before the other
+head-unchanged states, since a summary refresh would hide it) or CHECKED (head unchanged, and we reacted 👍 to the
 answer a 👤 For a human line links), EDITED (head unchanged, the summary still lists a 📝 Commit/PR item, and the PR
 title or body changed since it was written), or REFORMAT (head unchanged, summary written in an older layout; conflicting PRs
-are left out). All four need a summary refresh, not a code re-review. Skips drafts, PRs approved at their current head and don't-merge/dnm/hold/wip labels.
+are left out). All but CIFAIL need a summary refresh, not a code re-review. Skips drafts, PRs approved at their current head and don't-merge/dnm/hold/wip labels.
 Fetch failures print ERR, never NEW. REST only (works in Claude Code cloud sessions).
 
 A PR whose head was pushed less than SETTLE_MINUTES ago (default 30) is left out, so a burst of pushes is
@@ -13,8 +15,8 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 
-from ghrest import (GhError, mergeability, open_prs, pr_detail, pushed_at, replies_since_summary, review_decision,
-                    skipped_by_label, summaries, checked_human, text_edited)
+from ghrest import (GhError, failed_after, mergeability, open_prs, pr_detail, pushed_at, replies_since_summary,
+                    review_decision, skipped_by_label, summary_comments, checked_human, text_edited)
 
 SUMMARY_FORMAT = 2  # post_review.py's SUMMARY_FORMAT
 
@@ -35,7 +37,8 @@ def main():
         try:
             if review_decision(n, p["head"]["sha"]) == "APPROVED":
                 continue
-            bodies = summaries(n)
+            comments = summary_comments(n)
+            bodies = [c["body"] for c in comments]
             merge = mergeability(pr_detail(n))
         except GhError as e:
             print(n, "ERR", sha[:9], e)
@@ -43,11 +46,14 @@ def main():
         shas = re.findall(r"reviewed `([0-9a-f]{7,40})", bodies[-1]) if bodies else []
         if shas and sha.startswith(shas[-1]):
             try:
+                failed = failed_after(sha, comments[-1]["updated_at"])
                 replies = replies_since_summary(n, p["user"]["login"])
             except GhError as e:
                 print(n, "ERR", sha[:9], e)
                 continue
-            if replies:
+            if failed:
+                print(n, "CIFAIL", sha[:9], ",".join(sorted(set(failed))), merge)
+            elif replies:
                 print(n, "REPLIED", sha[:9], f"{replies} new", merge)
             elif checked := checked_human(bodies[-1]):
                 print(n, "CHECKED", sha[:9], f"{checked} checked", merge)
