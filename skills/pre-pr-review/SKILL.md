@@ -218,7 +218,7 @@ For every non-merge commit on `$MB..HEAD`:
   `python3 .agents/skills/pre-pr-review/scripts/check_parallel.py <base>` — don't
   eyeball it; it lists every new or changed test and subtest without the call
   (review each hit: tests that mutate process-global state must stay serial).
-- `check_parallel` hits on pre-existing tests whose `func` line is outside the diff (the PR only edits their body) go in one optional summary item listing them, not one Nit per test (#1078). Tests the PR adds, or whose top-level lines it changes, still get a Nit each.
+- `check_parallel` hits on pre-existing tests whose `func` line is outside the diff (the PR only edits their body) go in one optional summary item listing them, not one Nit per test (#1078). Tests the PR adds, or whose top-level lines it changes, go in one Nit listing each as `file:line`.
 - Comments: list every added comment line with
   `git diff -U0 <base>...HEAD -- '*.go' | grep -n '^+\s*//'` and judge each one
   against the rules below, struct field comments included — a manual review that
@@ -250,8 +250,8 @@ For every non-merge commit on `$MB..HEAD`:
   checklist, and every checklist item must match the steps (#1144: the root
   package-list step had no checklist entry).
 - Native extern registration: each `runtime.RegisterExternFunction` call passes a
-  named function (e.g. `createType1Extern`), not an inline closure — one Nit per
-  inline closure (#662). A closure that captures `rt` becomes a named function
+  named function (e.g. `createType1Extern`), not an inline closure — one Nit listing
+  every inline closure (#662). A closure that captures `rt` becomes a named function
   returning `extern.NativeFunc`, like `fromAvroExtern(types)`.
 - No duplicate corpus tests: run `python3 "$TOOLS/skills/pr-review/scripts/check_duplicate_tests.py" <base>`
   (about 1 s for the whole corpus). It compares each new `.bal` under corpus/bal,
