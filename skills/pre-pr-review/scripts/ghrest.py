@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 REPO = os.environ.get("REVIEW_REPO", "ballerina-nutcracker/ballerina")
 ME = os.environ.get("REVIEWER", "warunalakshitha")
@@ -128,6 +129,27 @@ def summary_comments(n):
 def summaries(n):
     """Bodies of summary_comments(n), in the same order."""
     return [c["body"] for c in summary_comments(n)]
+
+
+def _test_or_doc(path):
+    return path.startswith(("corpus/", "doc/")) or path.endswith(("_test.go", ".md")) or "/testdata/" in path
+
+
+def overtaking_commits(n, since, base="main"):
+    """Commits on `base` newer than `since` (our latest summary's last edit) that touch a non-test, non-doc file the
+    PR changes, oldest first; only `fix` and `feat` commits count. Only for PRs that add `corpus/bal/` fixtures
+    (those can be rerun on main to see whether main fixed the bug some other way, #1663); [] for others."""
+    files = api(f"repos/{REPO}/pulls/{n}/files?per_page=100", paginate=True)
+    if not any(f["status"] == "added" and f["filename"].startswith("corpus/bal/") for f in files):
+        return []
+    shas = {}
+    for f in files:
+        if f["status"] == "removed" or _test_or_doc(f["filename"]):
+            continue
+        for c in api(f"repos/{REPO}/commits?sha={base}&path={urllib.parse.quote(f['filename'])}&since={since}&per_page=100"):
+            if re.match(r"(fix|feat)(\(|!|:)", c["commit"]["message"]):  # a chore or lint sweep can't fix a bug
+                shas[c["sha"]] = c["commit"]["committer"]["date"]
+    return sorted(shas, key=shas.get)
 
 
 def _human(c):
