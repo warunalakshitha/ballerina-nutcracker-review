@@ -271,7 +271,7 @@ Each hit needs a concrete input that reaches it; an unreachable path is at most 
 
 LLM-written code fails in predictable ways that a local read of the diff misses. Check each:
 
-- **Accrued duplication.** For each new helper, search the repo (`rg` the key operation, the package's existing helpers, `semtypes`) for one that already does the job. A duplicate of existing code is a Nit naming the existing function.
+- **Accrued duplication.** For each new helper, search the repo (`rg` the key operation, the package's existing helpers, `semtypes`) for one that already does the job. A duplicate of existing code is a Nit naming the existing function. In a module `make lint-func-usage` covers, an exported function needs a production caller outside its own package, so reuse that leaves an exported helper called only from its own package fails the gate (as does dropping a `//funcusage:test-hook` directive because a caller in its package now exists). Before raising such a duplicate or reuse finding, prototype the reuse and run `make lint-func-usage`; if the gate rejects it, it isn't a finding.
 - **State explosion.** New hooks, callback or function-valued parameters, flags that change control flow, local error recovery, `recover`, fallbacks for states the types could rule out. Ask whether a type or an invariant would make the bad state unrepresentable instead.
 - **Data smuggled past accessors.** New AST fields or side tables used to pass data to a later stage instead of going through the stage's parameters, context or proper accessor.
 - **Global performance claims.** Local perf reasoning is fine; claims about whole-program cost must be measured (`compiler-tools` benchmark, a scaled probe), never guessed.
