@@ -205,7 +205,8 @@ Review for:
 - AST types: expressions get their type via `ast.SetType` / the `Ty` field, but inside the type resolver only `setNodeType` / `setTypeData`, so nothing is written during candidate trials. Non-expression, non-type-descriptor nodes have no type
 - `doc/guides/CODING_STYLE.md`, in particular:
   - Public API surface not widened without need; unused helpers, superseded forwarders and single-implementation interfaces removed
-  - Constructors initialize every field (maps to empty maps); no nil/zero checks that silently hide a broken invariant
+  - Constructors initialize every field (maps to empty maps); no nil/zero checks that silently hide a broken invariant. A field the constructor leaves nil or a placeholder, which callers then assign right after construction, means the struct is built before its value exists: a Nit to take it as a constructor argument or build the struct where the value exists, listing every site that assigns it (#1984: `palnative.NewPlatform` left `Config.Get` nil for its callers to set)
+  - No internal error that fires only when no other diagnostic was reported (`if !cx.HasErrors() { internalError(...) }`): any user error then hides the broken invariant. A Nit asking for the stage that lets the bad state through to be fixed, so the internal error can fire unconditionally (#1162: `reportUnresolvedAnnotationType`)
   - `error` / `ok` results only where failure is possible; drop always-success signals and the dead checks at call sites
   - A new shared helper updates the existing callers that duplicate its logic
   - Each switch case's handling stays in that case; derived fields stored only with a documented reason
