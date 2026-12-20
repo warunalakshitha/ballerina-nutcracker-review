@@ -118,7 +118,8 @@ def wait_posted(findings, minutes="15"):
 
 
 TABLES_START = ("## Summary", "**Open PRs:")  # the second is the totals line older reports have
-TABLE_HEADINGS = ("## Summary", "## Can merge", "## Removed from merge queue", "## For a human", "## Cannot merge",
+# "Removed from merge queue" is gone from ready_table.py; kept so a refresh still replaces it in older reports.
+TABLE_HEADINGS = ("## Summary", "## Can merge", "## Approved at least once", "## Removed from merge queue", "## For a human", "## Cannot merge",
                   "## Drafts and held", "## Findings all answered")
 REFRESHED = "_Tables refreshed "
 

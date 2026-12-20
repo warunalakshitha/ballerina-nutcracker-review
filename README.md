@@ -37,7 +37,7 @@ PR review tooling for [ballerina-nutcracker/ballerina](https://github.com/baller
 ## Scripts (`skills/pre-pr-review/scripts/`)
 
 - `scan_prs.py`: PRs needing review, `NEW` (no summary of ours) or `MOVED` (head changed since our last summary). Skips drafts, PRs approved at their current head, don't-merge/dnm/hold/wip labels, and PRs pushed less than 30 minutes ago (`SETTLING` on stderr; `SETTLE_MINUTES` overrides), so a burst of pushes is reviewed once, at its final commit.
-- `ready_table.py`: open-PR totals, then Can merge (in merge queue, ready or after CI), Cannot merge (with reason), then Drafts and held tables, oldest PR first.
+- `ready_table.py`: open-PR totals, then Can merge (in merge queue, ready or after CI), Approved at least once (with whether only a rebase came since the approval), Cannot merge (with reason), then Drafts and held tables, oldest PR first.
 - `post_review.py`: posts or updates a review from `findings.json` (dry run by default, `--post` to post).
 - `stack.py`: the stack a PR belongs to.
 - `post_outbox.py`: posts a review, issue or comment a round sent; run by `.github/workflows/post-outbox.yml` with the `REVIEW_POST_TOKEN` secret.

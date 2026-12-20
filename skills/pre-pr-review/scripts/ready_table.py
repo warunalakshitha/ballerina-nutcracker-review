@@ -1,6 +1,8 @@
 """Print Markdown tables of open PRs in ballerina-nutcracker/ballerina: Can merge (merge-queue PRs first,
-in queue order), Cannot merge (with why; a queued PR with open findings is flagged there), and Drafts and held
-(drafts and don't-merge/dnm/hold/wip labels, which aren't reviewed).
+in queue order), Approved at least once (PRs a human approved at some commit, with whether only a rebase came
+since), Cannot merge (with why; a queued PR with open findings is flagged there), and Drafts and held (drafts and
+don't-merge/dnm/hold/wip labels, which aren't reviewed). A PR taken out of the merge queue and not re-added stays in
+Can merge or Cannot merge with a note saying so, and in Approved at least once.
 
 A PR can merge when all of these hold:
 - open, not a draft, no don't-merge/dnm/hold/wip label
@@ -54,15 +56,89 @@ def ci_failures(sha):
     return [c for c in failed if not advisory(c)], [c for c in failed if advisory(c)], pending
 
 
+@functools.lru_cache(maxsize=None)
+def timeline(n):
+    return tuple(api(f"repos/{REPO}/issues/{n}/timeline", paginate=True) or [])
+
+
 def queue_removal(n):
     """(time, actor) of the PR's last removal from the merge queue when it hasn't been re-added since, else None."""
     last = None
-    for e in api(f"repos/{REPO}/issues/{n}/timeline", paginate=True) or []:
+    for e in timeline(n):
         if e.get("event") == "added_to_merge_queue":
             last = None
         elif e.get("event") == "removed_from_merge_queue":
             last = (e["created_at"][:16].replace("T", " "), (e.get("actor") or {}).get("login", "?"))
     return last
+
+
+def _bot(user):
+    return (user or {}).get("type") == "Bot" or (user or {}).get("login", "").endswith("[bot]")
+
+
+def approvals(n):
+    """Each human reviewer's latest approval of the PR, whatever commit it was given on, oldest first:
+    [(login, commit sha, submitted at, dismissed)]. A dismissed review reads as DISMISSED in the reviews list
+    (GitHub dismisses stale approvals on push), so the timeline's review_dismissed events say which were approvals."""
+    dismissed = {(e.get("dismissed_review") or {}).get("review_id") for e in timeline(n)
+                 if e.get("event") == "review_dismissed"
+                 and (e.get("dismissed_review") or {}).get("state", "").lower() == "approved"}
+    latest = {}
+    for r in api(f"repos/{REPO}/pulls/{n}/reviews?per_page=100", paginate=True) or []:
+        if _bot(r.get("user")) or not r.get("commit_id"):
+            continue
+        if r["state"] == "APPROVED" or (r["state"] == "DISMISSED" and r["id"] in dismissed):
+            latest[r["user"]["login"]] = (r["user"]["login"], r["commit_id"], r.get("submitted_at") or "",
+                                          r["state"] == "DISMISSED")
+    return sorted(latest.values(), key=lambda a: a[2])
+
+
+def _pr_diff(base, sha):
+    """{file: changed lines} of a PR at commit `sha` against its merge base with `base`: only the added and removed
+    lines, so a rebase that moves hunks or changes the context lines around them compares equal; None when GitHub
+    truncates the file list."""
+    files = api(f"repos/{REPO}/compare/{base}...{sha}", tries=1).get("files") or []
+    if len(files) >= 300:
+        return None
+    diff = {}
+    for f in files:
+        patch = f.get("patch")
+        body = [l for l in patch.split("\n") if l[:1] in "+-"] if patch is not None else f["sha"]
+        diff[f["filename"]] = (f["status"], f.get("previous_filename"), body)
+    return diff
+
+
+def regenerated(path):
+    """Files a rebase regenerates: corpus goldens (BIR lock ids shift as main grows) and the coverage counts in
+    README.md and doc/library/README.md."""
+    return (path.startswith("corpus/") and not path.endswith(".bal")) or path in ("README.md", "doc/library/README.md")
+
+
+def since_approval(p, sha):
+    """What changed in the PR since an approval of `sha`: at head, rebase only (same diff), or the changed files."""
+    if sha == p["head"]["sha"]:
+        return "at head"
+    try:
+        old, new = _pr_diff(p["base"]["ref"], sha), _pr_diff(p["base"]["ref"], p["head"]["sha"])
+    except (GhError, AttributeError):
+        return f"couldn't compare with `{sha[:9]}`"
+    if old is None or new is None:
+        return f"too many files to compare with `{sha[:9]}`"
+    if old == new:
+        return f"rebase only (same diff as `{sha[:9]}`)"
+    changed = sorted(f for f in old.keys() | new.keys() if old.get(f) != new.get(f))
+    gen = [f for f in changed if regenerated(f)]
+    code = [f for f in changed if not regenerated(f)]
+
+    def files(fs):
+        return f"{len(fs)} file{'s' if len(fs) > 1 else ''} (" + ", ".join(f"`{f.rsplit('/', 1)[-1]}`" for f in fs[:3]) \
+            + (", …" if len(fs) > 3 else "") + ")"
+    if not code:
+        return f"rebase, regenerated files differ from `{sha[:9]}`: {files(gen)}"
+    return f"changed since `{sha[:9]}`: {files(code)}" + (f", plus {len(gen)} regenerated" if gen else "")
+
+
+SINCE_ORDER = ("at head", "rebase only", "rebase, regenerated", "changed", "too many", "couldn't")
 
 
 def latest_summary(n):
@@ -235,7 +311,7 @@ def auto_merge(p):
 
 
 def main():
-    mergeable, blocked, parked, humans, removed = [], [], [], [], []
+    mergeable, blocked, parked, humans, approved = [], [], [], [], []
     prs = sorted(open_prs(), key=lambda p: p["number"])
     by_head = {p["head"]["ref"]: p for p in prs if (p["head"].get("repo") or {}).get("full_name") == REPO}
     queue_read = merge_queue({p["number"] for p in prs})
@@ -254,8 +330,11 @@ def main():
             requested = changes_requested_by(p["number"]) if why is None or waits else []
             below = stack_below(p, by_head) if why is None or waits else []
             coverage = ci_failures(p["head"]["sha"])[1] if why is None or waits else []
+            # Queued PRs are landing already; for the rest, any human approval, at head or earlier.
+            approved_by = [] if q else approvals(p["number"])
+            since = since_approval(p, approved_by[-1][1]) if approved_by else ""
             return (why, waits, decision, human_checks(p), answered, commit_items(p), q,
-                    None if q else queue_removal(p["number"]), ours, requested, below, coverage)
+                    None if q else queue_removal(p["number"]), ours, requested, below, coverage, approved_by, since)
         except GhError:
             return None
 
@@ -276,7 +355,7 @@ def main():
         if row is None:
             blocked.append((p, "could not check (GitHub didn't answer)"))
             continue
-        why, waits, decision, checks, answered, commits, q, removal, ours, requested, below, coverage = row
+        why, waits, decision, checks, answered, commits, q, removal, ours, requested, below, coverage, approved_by, since = row
         if checks:
             humans.append((p, checks))
         note = f" ({answered} answered by the author, check by hand)" if answered else ""
@@ -289,12 +368,13 @@ def main():
             if coverage:
                 note += f" · {', '.join(coverage)} failed (advisory)"
         if removal:
-            # The queue rejected it (or someone took it out): listed only in its own table, not as mergeable.
-            # The queue takes only PRs approved at their head; a push since the approval makes GitHub ask again.
+            # The queue rejected it (or someone took it out) and nobody re-added it. The queue takes only PRs
+            # approved at their head; a push since the approval makes GitHub ask again.
+            note += f" · removed from merge queue {removal[0]} UTC by {removal[1]}"
             if not why:
-                why = "re-queue it" if decision == "APPROVED" else "needs an approval at head before it can be re-queued"
-            removed.append((p, removal, why + note))
-            continue
+                note += ": re-queue it" if decision == "APPROVED" else ": needs an approval at head to re-queue"
+        if approved_by:
+            approved.append((p, approved_by, since, ("Cannot merge: " + why if why and not waits else "Can merge") + note))
         if why and not waits:
             # Queued with our findings still open: it lands anyway, so flag it.
             blocked.append((p, why + note + (f" · in merge queue (#{q[0]})" if q else "")))
@@ -322,7 +402,7 @@ def main():
     print(f"| ↳ after CI | {len(mergeable) - ready - in_queue - on_stack} |")
     print(f"| ↳ blocked on stack | {on_stack} |")
     print(f"| Cannot merge | {len(blocked)} |")
-    print(f"| Removed from merge queue | {len(removed)} |")
+    print(f"| Approved at least once (not queued) | {len(approved)} |")
     print(f"| For a human (answers to check) | {sum(len(h) for _, h in humans)} |")
     print(f"| Drafts | {sum(1 for _, w in parked if w == 'draft')} |")
     print(f"| Held by label (don't-merge/dnm/hold/wip) | {sum(1 for _, w in parked if w != 'draft')} |\n")
@@ -338,14 +418,23 @@ def main():
     if not mergeable:
         print("| — | none | | | | |")
 
-    if removed:
-        print(f"\n## Removed from merge queue ({len(removed)})\n")
-        print("Taken out of the merge queue (usually by the queue, when its checks failed) and not re-added. "
-              "Listed only here, not under Can merge or Cannot merge; Now says what still blocks each one.\n")
-        print("| PR | Title | Author | Removed (UTC) | By | Now |")
-        print("|---|---|---|---|---|---|")
-        for p, (at, by), why in removed:
-            print(f"| {link(p)} | {title(p, 60)} | {p['user']['login']} | {at} | {by} | {why} |")
+    # Rebase-only and approved-at-head PRs first: they can be re-approved and merged without a fresh review.
+    approved.sort(key=lambda a: (next((i for i, k in enumerate(SINCE_ORDER) if a[2].startswith(k)), len(SINCE_ORDER)),
+                                 a[0]["number"]))
+    print(f"\n## Approved at least once ({len(approved)})\n")
+    print("Open PRs a human approved at some commit, not in the merge queue: approvals GitHub dismissed on a push "
+          "or rebase, and PRs taken out of the merge queue, count too. Since approval compares the PR's diff at the "
+          "latest approval with its diff at head, added and removed lines only: `rebase only` means the change "
+          "itself is the one approved, so it needs a re-approval, not a re-review; `rebase, regenerated files differ` "
+          "means only corpus goldens or README coverage counts moved (check those). Board says where the PR stands in the tables above and below.\n")
+    print("| PR | Title | Author | Approved by | Since approval | Board |")
+    print("|---|---|---|---|---|---|")
+    for p, by, since, board in approved:
+        who = ", ".join(f"{login} (`{sha[:7]}`, {at[:10]}{', dismissed' if dismissed else ''})"
+                        for login, sha, at, dismissed in by)
+        print(f"| {link(p)} | {title(p, 60)} | {p['user']['login']} | {who} | {since} | {board} |")
+    if not approved:
+        print("| — | none | | | | |")
 
     if humans:
         print(f"\n## For a human ({len(humans)})\n")
